@@ -1,0 +1,24 @@
+# Optional. Copy to kentik.yml (same folder) after setting KENTIK_EMAIL and
+# KENTIK_API_TOKEN, then restart Grafana.
+#
+# UNVERIFIED field names: official docs describe the UI (region, email, API
+# token) but do not publish the provisioning JSON keys. If Save & test fails,
+# add the data source in Connections > Data sources instead:
+#   1. Select Region (US, EU, or Custom)
+#   2. Enter your Kentik email and API token
+#      (Portal: user icon > User Profile > Authentication tab > Copy API Token)
+#   3. Click Save & test
+#   4. Import bundled dashboards from the Dashboards tab
+#
+# apiVersion: 1
+# datasources:
+#   - name: Kentik
+#     uid: kentik
+#     type: kentik-connect-datasource
+#     access: proxy
+#     editable: true
+#     jsonData:
+#       email: ${KENTIK_EMAIL}
+#       region: ${KENTIK_REGION}
+#     secureJsonData:
+#       token: ${KENTIK_API_TOKEN}

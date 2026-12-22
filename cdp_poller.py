@@ -1,0 +1,2009 @@
+#!/usr/bin/env python3
+"""
+CDP/LLDP topology poller for Grafana Node Graph.
+
+Walks CISCO-CDP-MIB cdpCacheTable (and optionally LLDP-MIB lldpRemTable) on a
+seed list of devices, plus IF-MIB interface names and operational status.
+Writes Node Graph JSON and serves it over HTTP for the Grafana Infinity
+data source.
+
+SNMP is read-only. Credentials come from devices.yaml or environment
+variables, never from this file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import logging
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field, asdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Iterable
+from urllib.parse import urlparse
+import urllib.error
+import urllib.request
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - installed in Docker / venv
+    yaml = None  # type: ignore
+
+
+log = logging.getLogger("cdp_poller")
+
+# ---------------------------------------------------------------------------
+# Verified OIDs
+# ---------------------------------------------------------------------------
+
+# SNMPv2-MIB
+OID_SYS_DESCR = "1.3.6.1.2.1.1.1.0"
+OID_SYS_NAME = "1.3.6.1.2.1.1.5.0"
+
+# IF-MIB
+OID_IF_DESCR = "1.3.6.1.2.1.2.2.1.2"       # ifDescr  (ifTable)
+OID_IF_OPER = "1.3.6.1.2.1.2.2.1.8"        # ifOperStatus (ifTable)
+OID_IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"     # ifName (ifXTable)
+
+# CISCO-CDP-MIB cdpCacheTable 1.3.6.1.4.1.9.9.23.1.2.1
+# Indexed by cdpCacheIfIndex, cdpCacheDeviceIndex
+OID_CDP_ADDR_TYPE = "1.3.6.1.4.1.9.9.23.1.2.1.1.3"   # cdpCacheAddressType
+OID_CDP_ADDRESS = "1.3.6.1.4.1.9.9.23.1.2.1.1.4"     # cdpCacheAddress
+OID_CDP_DEVICE_ID = "1.3.6.1.4.1.9.9.23.1.2.1.1.6"   # cdpCacheDeviceId
+OID_CDP_DEVICE_PORT = "1.3.6.1.4.1.9.9.23.1.2.1.1.7" # cdpCacheDevicePort
+OID_CDP_PLATFORM = "1.3.6.1.4.1.9.9.23.1.2.1.1.8"    # cdpCachePlatform
+OID_CDP_GLOBAL_DEVICE_ID = "1.3.6.1.4.1.9.9.23.1.3.4.0"  # cdpGlobalDeviceId
+
+# LLDP-MIB lldpRemTable 1.0.8802.1.1.2.1.4.1
+# Indexed by lldpRemTimeMark, lldpRemLocalPortNum, lldpRemIndex
+OID_LLDP_REM_CHASSIS_ID = "1.0.8802.1.1.2.1.4.1.1.5"
+OID_LLDP_REM_PORT_ID = "1.0.8802.1.1.2.1.4.1.1.7"
+OID_LLDP_REM_PORT_DESC = "1.0.8802.1.1.2.1.4.1.1.8"
+OID_LLDP_REM_SYS_NAME = "1.0.8802.1.1.2.1.4.1.1.9"
+OID_LLDP_REM_SYS_DESC = "1.0.8802.1.1.2.1.4.1.1.10"
+# lldpLocPortTable, indexed by lldpLocPortNum
+OID_LLDP_LOC_PORT_ID = "1.0.8802.1.1.2.1.3.7.1.3"
+OID_LLDP_LOC_PORT_DESC = "1.0.8802.1.1.2.1.3.7.1.4"
+
+# ifOperStatus (IF-MIB)
+IF_OPER = {
+    1: "up",
+    2: "down",
+    3: "testing",
+    4: "unknown",
+    5: "dormant",
+    6: "notPresent",
+    7: "lowerLayerDown",
+}
+
+# Grafana-ish palette (HTML colors accepted by Node Graph `color` field)
+COLOR_UP = "#73BF69"
+COLOR_DOWN = "#F2495C"
+COLOR_UNMANAGED = "#8E8E8E"
+
+# Cisco short <-> long interface prefixes used when deduping links
+_PORT_ABBREV = [
+    ("TwentyFiveGigE", "Twe"),
+    ("TwentyFiveGigabitEthernet", "Twe"),
+    ("FortyGigabitEthernet", "Fo"),
+    ("HundredGigE", "Hu"),
+    ("HundredGigabitEthernet", "Hu"),
+    ("TenGigabitEthernet", "Te"),
+    ("GigabitEthernet", "Gi"),
+    ("FastEthernet", "Fa"),
+    ("Ethernet", "Eth"),
+    ("Port-channel", "Po"),
+    ("port-channel", "Po"),
+    ("Loopback", "Lo"),
+    ("Management", "Mgmt"),
+    ("Vlan", "Vl"),
+]
+
+
+# ---------------------------------------------------------------------------
+# Data classes
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SnmpCreds:
+    version: str = "2c"
+    community: str = "public"
+    timeout: float = 3.0
+    retries: int = 1
+    # SNMPv3
+    user: str = ""
+    level: str = "authPriv"  # noAuthNoPriv, authNoPriv, authPriv
+    auth_protocol: str = "SHA"
+    auth_key: str = ""
+    priv_protocol: str = "AES"
+    priv_key: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict | None, defaults: "SnmpCreds | None" = None) -> "SnmpCreds":
+        base = asdict(defaults) if defaults else asdict(cls())
+        if data:
+            # Map yaml keys (auth_key etc.) over the dataclass fields
+            for k, v in data.items():
+                if k in base and v is not None:
+                    base[k] = v
+        # Expand ${ENV} placeholders
+        for k, v in list(base.items()):
+            if isinstance(v, str):
+                base[k] = expand_env(v)
+        return cls(**base)
+
+
+@dataclass
+class SeedDevice:
+    name: str
+    host: str
+    creds: SnmpCreds
+    probe_ping: bool = False
+
+
+@dataclass
+class Neighbor:
+    protocol: str  # CDP or LLDP
+    local_ifindex: int | None
+    local_port: str
+    remote_id: str
+    remote_port: str
+    remote_address: str = ""
+    remote_platform: str = ""
+    # LLDP only: lldpRemChassisId / lldpRemPortId as read (text, hex dump, or raw octets)
+    remote_chassis_id: Any = ""
+    remote_port_id: Any = ""
+
+
+@dataclass
+class DeviceSnapshot:
+    seed_name: str
+    host: str
+    reachable: bool
+    sys_name: str = ""
+    sys_descr: str = ""
+    cdp_device_id: str = ""
+    interfaces: dict[int, str] = field(default_factory=dict)  # ifIndex -> ifName
+    oper_status: dict[int, int] = field(default_factory=dict)  # ifIndex -> ifOperStatus
+    neighbors: list[Neighbor] = field(default_factory=list)
+    error: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def expand_env(value: str) -> str:
+    """Replace ${VAR} and $VAR from the environment."""
+    if not isinstance(value, str):
+        return value
+
+    def repl(match: re.Match) -> str:
+        return os.environ.get(match.group(1), match.group(0))
+
+    value = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", repl, value)
+    value = re.sub(r"\$([A-Za-z_][A-Za-z0-9_]*)", repl, value)
+    return value
+
+
+def normalize_oid(oid: str) -> str:
+    return oid.lstrip(".")
+
+
+def oid_suffix(oid: str, prefix: str) -> str | None:
+    oid_n = normalize_oid(oid)
+    pre = normalize_oid(prefix)
+    if oid_n == pre:
+        return ""
+    if oid_n.startswith(pre + "."):
+        return oid_n[len(pre) + 1 :]
+    return None
+
+
+def decode_cdp_address(value: Any, address_type: Any = 1) -> str:
+    """Decode cdpCacheAddress. Type 1 (ip) is a 4-byte IPv4 OCTET STRING."""
+    # Already-printed dotted or IPv6 strings must not be treated as raw octets.
+    if not isinstance(value, (bytes, bytearray, list, tuple)):
+        text = _as_text(value)
+        if _looks_like_ip(text):
+            return text
+    raw = _as_bytes(value)
+    try:
+        typ = int(str(address_type).split("(")[-1].rstrip(")") or address_type)
+    except (TypeError, ValueError):
+        typ = 1
+    if typ == 1 and len(raw) == 4:
+        return str(ipaddress.IPv4Address(raw))
+    if typ == 1 and len(raw) >= 4 and not isinstance(value, str):
+        return str(ipaddress.IPv4Address(raw[:4]))
+    if len(raw) == 16:
+        try:
+            return str(ipaddress.IPv6Address(raw))
+        except Exception:
+            pass
+    text = _as_text(value)
+    return text if _looks_like_ip(text) else ""
+
+
+def _as_bytes(value: Any) -> bytes:
+    if value is None:
+        return b""
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, (list, tuple)) and value and isinstance(value[0], int):
+        return bytes(value)
+    text = str(value).strip()
+    # Hex-STRING: "C0 A8 01 01" or "c0:a8:01:01"
+    hexish = text.replace(" ", "").replace(":", "").replace("-", "")
+    if hexish and len(hexish) % 2 == 0 and re.fullmatch(r"[0-9A-Fa-f]+", hexish):
+        # Avoid treating short ASCII strings like "Gi" as hex; require >= 4 bytes
+        # except when it is clearly a spaced/colon hex dump.
+        if (" " in text or ":" in text or "-" in text) or len(hexish) >= 8:
+            try:
+                return bytes.fromhex(hexish)
+            except ValueError:
+                pass
+    return text.encode("latin-1", errors="replace")
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8", errors="replace").strip().strip('"')
+        except Exception:
+            return value.hex()
+    return str(value).strip().strip('"')
+
+
+def _looks_like_ip(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except Exception:
+        return False
+
+
+def if_oper_status_label(code: Any) -> str:
+    try:
+        # Accept "up(1)", "1", 1
+        if isinstance(code, str):
+            m = re.search(r"(\d+)", code)
+            if m:
+                code = int(m.group(1))
+            elif code.lower() in {v.lower() for v in IF_OPER.values()}:
+                return code.lower() if code.lower() != "lowerlayerdown" else "lowerLayerDown"
+        code_i = int(code)
+    except (TypeError, ValueError):
+        return "unknown"
+    return IF_OPER.get(code_i, f"unknown({code_i})")
+
+
+def is_oper_up(code: Any) -> bool:
+    return if_oper_status_label(code) == "up"
+
+
+def normalize_device_id(name: str) -> str:
+    """Lowercase, strip domain and common CDP serial wrappers for matching."""
+    if not name:
+        return ""
+    text = name.strip().strip('"')
+    # "switch.example.net(FDO1234)" or "switch(FDO1234)"
+    text = re.sub(r"\([^)]*\)\s*$", "", text).strip()
+    text = text.lower()
+    if "." in text and not _looks_like_ip(text):
+        text = text.split(".", 1)[0]
+    return text
+
+
+def normalize_port(name: str) -> str:
+    """Canonical short form so Gi1/0/1 matches GigabitEthernet1/0/1."""
+    if not name:
+        return ""
+    text = name.strip().strip('"')
+    text = re.sub(r"\s+", "", text)
+    for long, short in _PORT_ABBREV:
+        if text.lower().startswith(long.lower()):
+            rest = text[len(long) :]
+            return f"{short}{rest}"
+    return text
+
+
+def port_match_key(name: str) -> str:
+    """Case-insensitive port key: fa1 == Fa1 == fastethernet1 == FastEthernet1."""
+    text = normalize_port(name)
+    if not text:
+        return ""
+    low = text.lower()
+    for _long, short in _PORT_ABBREV:
+        sl = short.lower()
+        if low.startswith(sl) and len(low) > len(sl) and (low[len(sl)].isdigit() or low[len(sl)] == "/"):
+            return sl + low[len(sl):]
+    return low
+
+
+def edge_pair_key(node_a: str, port_a: str, node_b: str, port_b: str) -> tuple[str, str, str, str]:
+    """Order a bidirectional link so A--B and B--A collapse to one edge.
+
+    The key always uses normalized port names (Gi1/0/1 == GigabitEthernet1/0/1).
+    """
+    left = (node_a, normalize_port(port_a) or port_a)
+    right = (node_b, normalize_port(port_b) or port_b)
+    if left <= right:
+        return (left[0], left[1], right[0], right[1])
+    return (right[0], right[1], left[0], left[1])
+
+
+def prefer_port_label(current: str, candidate: str) -> str:
+    """Keep the more readable of two names for the same port."""
+    if not current:
+        return candidate
+    if not candidate:
+        return current
+    if len(candidate) > len(current):
+        return candidate
+    return current
+
+
+def expand_int_enum(value: Any) -> int | None:
+    try:
+        if isinstance(value, int):
+            return value
+        text = str(value)
+        m = re.search(r"(\d+)", text)
+        return int(m.group(1)) if m else None
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# SNMP backends
+# ---------------------------------------------------------------------------
+
+class SnmpError(Exception):
+    pass
+
+
+class SnmpBackend:
+    name = "base"
+
+    def get(self, host: str, creds: SnmpCreds, oids: list[str]) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def walk(self, host: str, creds: SnmpCreds, oid: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+
+def parse_snmp_assignment(line: str) -> tuple[str, Any] | None:
+    """Parse one net-snmp snmpget/snmpwalk assignment line."""
+    line = line.strip()
+    if not line or line.startswith("Timeout") or "No Response" in line:
+        return None
+    if "No Such" in line or "end of MIB" in line.lower():
+        return None
+    if " = " not in line:
+        return None
+    oid, rest = line.split(" = ", 1)
+    oid = normalize_oid(oid.strip())
+    rest = rest.strip()
+    if ": " in rest:
+        typ, val = rest.split(": ", 1)
+        typ = typ.strip()
+        val = val.strip()
+        if typ in {"STRING", "OCTETSTR", "Hex-STRING", "Hex-STRING", "Opaque"}:
+            if typ == "Hex-STRING" or typ == "Hex-STRING":
+                return oid, val
+            return oid, val.strip('"')
+        if typ in {"INTEGER", "Gauge32", "Counter32", "Counter64", "Gauge", "Timeticks", "Unsigned32"}:
+            num = expand_int_enum(val)
+            return oid, num if num is not None else val
+        if typ in {"IpAddress", "Network Address"}:
+            return oid, val
+        if typ == "OID":
+            return oid, val
+        return oid, val.strip('"')
+    return oid, rest.strip('"')
+
+
+def parse_snmp_output(text: str) -> dict[str, Any]:
+    """Parse multi-line net-snmp output, joining wrapped STRING values."""
+    results: dict[str, Any] = {}
+    current_oid: str | None = None
+    current_chunks: list[str] = []
+
+    def flush() -> None:
+        nonlocal current_oid, current_chunks
+        if current_oid is None:
+            return
+        raw = " ".join(current_chunks).strip()
+        parsed = parse_snmp_assignment(f"{current_oid} = {raw}") if " = " not in f"{current_oid} = {raw}" else parse_snmp_assignment(
+            current_oid + " = " + raw
+        )
+        # current_oid is already numeric; reconstruct from stored typ/val line
+        # We stored typ: val in chunks[0]...
+        rebuilt = parse_snmp_assignment(f".{current_oid} = {raw}")
+        if rebuilt:
+            results[rebuilt[0]] = rebuilt[1]
+        current_oid, current_chunks = None, []
+
+    for line in text.splitlines():
+        if re.match(r"^\.?[0-9]+(\.[0-9]+)*\s+=", line.strip()):
+            flush()
+            oid_part, rest = line.strip().split(" = ", 1)
+            current_oid = normalize_oid(oid_part)
+            current_chunks = [rest]
+        elif current_oid is not None:
+            current_chunks.append(line.strip())
+    flush()
+    return results
+
+
+class NetSnmpBackend(SnmpBackend):
+    """net-snmp CLI (snmpget / snmpwalk). Preferred in the Docker image."""
+
+    name = "net-snmp"
+
+    def _base_args(self, creds: SnmpCreds) -> list[str]:
+        timeout = str(max(1, int(round(creds.timeout))))
+        retries = str(max(0, int(creds.retries)))
+        args = ["-On", "-t", timeout, "-r", retries]
+        ver = str(creds.version).lower().replace("snmpv", "").replace("v", "")
+        if ver in {"1"}:
+            args += ["-v1", "-c", creds.community]
+        elif ver in {"3"}:
+            args += ["-v3", "-u", creds.user, "-l", creds.level]
+            if creds.level.lower() != "noauthnopriv":
+                args += ["-a", creds.auth_protocol, "-A", creds.auth_key]
+            if creds.level.lower() == "authpriv":
+                args += ["-x", creds.priv_protocol, "-X", creds.priv_key]
+        else:
+            args += ["-v2c", "-c", creds.community]
+        return args
+
+    def _run(self, tool: str, creds: SnmpCreds, host: str, oids: list[str]) -> dict[str, Any]:
+        cmd = [tool, *self._base_args(creds), host, *oids]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=max(10.0, creds.timeout * (creds.retries + 2) + 5),
+            )
+        except FileNotFoundError as exc:
+            raise SnmpError(
+                "snmpget/snmpwalk not found. Install net-snmp (Debian: snmp) "
+                "or pip install pysnmp."
+            ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise SnmpError(f"SNMP timeout talking to {host}") from exc
+        output = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+        if proc.returncode != 0 and not proc.stdout.strip():
+            err = (proc.stderr or proc.stdout or "SNMP failed").strip().splitlines()
+            raise SnmpError(err[-1] if err else f"SNMP failed for {host}")
+        return parse_snmp_output(proc.stdout or "")
+
+    def get(self, host: str, creds: SnmpCreds, oids: list[str]) -> dict[str, Any]:
+        return self._run("snmpget", creds, host, oids)
+
+    def walk(self, host: str, creds: SnmpCreds, oid: str) -> dict[str, Any]:
+        return self._run("snmpwalk", creds, host, [oid])
+
+
+class PySnmpBackend(SnmpBackend):
+    """Optional pysnmp backend. Used when the net-snmp CLI is not installed."""
+
+    name = "pysnmp"
+
+    def __init__(self) -> None:
+        self._mode = None
+        try:
+            from pysnmp.hlapi import (  # type: ignore
+                CommunityData,
+                ContextData,
+                ObjectIdentity,
+                ObjectType,
+                SnmpEngine,
+                UdpTransportTarget,
+                UsmUserData,
+                getCmd,
+                nextCmd,
+                usmAesCfb128Protocol,
+                usmHMACSHAAuthProtocol,
+            )
+
+            self._hlapi = {
+                "CommunityData": CommunityData,
+                "ContextData": ContextData,
+                "ObjectIdentity": ObjectIdentity,
+                "ObjectType": ObjectType,
+                "SnmpEngine": SnmpEngine,
+                "UdpTransportTarget": UdpTransportTarget,
+                "UsmUserData": UsmUserData,
+                "getCmd": getCmd,
+                "nextCmd": nextCmd,
+                "usmAesCfb128Protocol": usmAesCfb128Protocol,
+                "usmHMACSHAAuthProtocol": usmHMACSHAAuthProtocol,
+            }
+            self._mode = "sync"
+        except Exception as exc:  # pragma: no cover
+            raise SnmpError(f"pysnmp is not available: {exc}") from exc
+
+    def _auth(self, creds: SnmpCreds):
+        ver = str(creds.version).lower().replace("snmpv", "").lower().lstrip("v")
+        if ver == "3":
+            kwargs: dict[str, Any] = {}
+            if creds.auth_key:
+                kwargs["authKey"] = creds.auth_key
+                kwargs["authProtocol"] = self._hlapi["usmHMACSHAAuthProtocol"]
+            if creds.priv_key:
+                kwargs["privKey"] = creds.priv_key
+                kwargs["privProtocol"] = self._hlapi["usmAesCfb128Protocol"]
+            return self._hlapi["UsmUserData"](creds.user, **kwargs)
+        mp = 0 if ver == "1" else 1
+        return self._hlapi["CommunityData"](creds.community, mpModel=mp)
+
+    def _target(self, host: str, creds: SnmpCreds):
+        return self._hlapi["UdpTransportTarget"]((host, 161), timeout=creds.timeout, retries=creds.retries)
+
+    def get(self, host: str, creds: SnmpCreds, oids: list[str]) -> dict[str, Any]:
+        objs = [self._hlapi["ObjectType"](self._hlapi["ObjectIdentity"](o)) for o in oids]
+        err_ind, err_stat, _err_idx, var_binds = self._hlapi["getCmd"](
+            self._hlapi["SnmpEngine"](),
+            self._auth(creds),
+            self._target(host, creds),
+            self._hlapi["ContextData"](),
+            *objs,
+        )
+        if err_ind:
+            raise SnmpError(str(err_ind))
+        if err_stat:
+            raise SnmpError(str(err_stat))
+        return {normalize_oid(str(n)): _pysnmp_value(v) for n, v in var_binds}
+
+    def walk(self, host: str, creds: SnmpCreds, oid: str) -> dict[str, Any]:
+        results: dict[str, Any] = {}
+        for (err_ind, err_stat, _err_idx, var_binds) in self._hlapi["nextCmd"](
+            self._hlapi["SnmpEngine"](),
+            self._auth(creds),
+            self._target(host, creds),
+            self._hlapi["ContextData"](),
+            self._hlapi["ObjectType"](self._hlapi["ObjectIdentity"](oid)),
+            lexicographicMode=False,
+        ):
+            if err_ind:
+                raise SnmpError(str(err_ind))
+            if err_stat:
+                raise SnmpError(str(err_stat))
+            for n, v in var_binds:
+                results[normalize_oid(str(n))] = _pysnmp_value(v)
+        return results
+
+
+def _pysnmp_value(value: Any) -> Any:
+    try:
+        pretty = value.prettyPrint()
+    except Exception:
+        pretty = str(value)
+    as_int = expand_int_enum(pretty)
+    if as_int is not None and re.match(r"^-?\d+$", str(pretty).strip()):
+        return as_int
+    try:
+        raw = bytes(value)
+        if raw and not all(32 <= b < 127 or b in (9, 10, 13) for b in raw):
+            return raw
+    except Exception:
+        pass
+    return pretty.strip().strip('"')
+
+
+def choose_backend(preferred: str | None = None) -> SnmpBackend:
+    preferred = (preferred or os.environ.get("SNMP_BACKEND") or "auto").lower()
+    if preferred in {"net-snmp", "snmp", "cli"}:
+        return NetSnmpBackend()
+    if preferred in {"pysnmp", "python"}:
+        return PySnmpBackend()
+    # auto
+    if subprocess.run(["which", "snmpwalk"], capture_output=True).returncode == 0:
+        return NetSnmpBackend()
+    try:
+        return PySnmpBackend()
+    except SnmpError:
+        return NetSnmpBackend()  # will error clearly on first use
+
+
+# ---------------------------------------------------------------------------
+# Walk parsing
+# ---------------------------------------------------------------------------
+
+def table_by_index(walk: dict[str, Any], column_oid: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for oid, val in walk.items():
+        suffix = oid_suffix(oid, column_oid)
+        if suffix is not None:
+            out[suffix] = val
+    return out
+
+
+def _table_ifindex(key: str, column_oid: str) -> int | None:
+    suffix = oid_suffix(key, column_oid)
+    if suffix is None:
+        # Already a suffix ("2") or a bare ifIndex
+        parts = normalize_oid(str(key)).split(".")
+        suffix = parts[-1] if parts else str(key)
+    return expand_int_enum(suffix.split(".")[0])
+
+
+def parse_interfaces(if_name: dict[str, Any], if_descr: dict[str, Any], if_oper: dict[str, Any]) -> tuple[dict[int, str], dict[int, int]]:
+    names: dict[int, str] = {}
+    # Prefer ifName; fall back to ifDescr
+    for key, val in if_descr.items():
+        idx = _table_ifindex(key, OID_IF_DESCR)
+        if idx is not None:
+            names[idx] = _as_text(val) or f"ifIndex-{idx}"
+    for key, val in if_name.items():
+        idx = _table_ifindex(key, OID_IF_NAME)
+        if idx is not None:
+            text = _as_text(val)
+            if text:
+                names[idx] = text
+    oper: dict[int, int] = {}
+    for key, val in if_oper.items():
+        idx = _table_ifindex(key, OID_IF_OPER)
+        if idx is not None:
+            code = expand_int_enum(val)
+            if code is not None:
+                oper[idx] = code
+    return names, oper
+
+
+def parse_cdp_neighbors(
+    walks: dict[str, dict[str, Any]],
+    interfaces: dict[int, str],
+) -> list[Neighbor]:
+    """Build Neighbor rows from cdpCacheTable column walks."""
+    device_ids = table_by_index(walks.get("device_id", {}), OID_CDP_DEVICE_ID)
+    indexes = sorted(device_ids.keys(), key=lambda s: [int(p) if p.isdigit() else p for p in s.split(".")])
+    neighbors: list[Neighbor] = []
+    addr_types = table_by_index(walks.get("addr_type", {}), OID_CDP_ADDR_TYPE)
+    addrs = table_by_index(walks.get("address", {}), OID_CDP_ADDRESS)
+    ports = table_by_index(walks.get("device_port", {}), OID_CDP_DEVICE_PORT)
+    platforms = table_by_index(walks.get("platform", {}), OID_CDP_PLATFORM)
+
+    for idx in indexes:
+        parts = idx.split(".")
+        if len(parts) < 2:
+            continue
+        ifindex = expand_int_enum(parts[0])
+        remote_id = _as_text(device_ids.get(idx, ""))
+        if not remote_id:
+            continue
+        local_port = interfaces.get(ifindex or -1, f"ifIndex-{ifindex}")
+        neighbors.append(
+            Neighbor(
+                protocol="CDP",
+                local_ifindex=ifindex,
+                local_port=local_port,
+                remote_id=remote_id,
+                remote_port=_as_text(ports.get(idx, "")),
+                remote_address=decode_cdp_address(addrs.get(idx, ""), addr_types.get(idx, 1)),
+                remote_platform=_as_text(platforms.get(idx, "")),
+            )
+        )
+    return neighbors
+
+
+def parse_lldp_neighbors(
+    rem_walks: dict[str, dict[str, Any]],
+    loc_port_id: dict[str, Any],
+    loc_port_desc: dict[str, Any],
+    interfaces: dict[int, str],
+) -> list[Neighbor]:
+    """Build Neighbor rows from lldpRemTable, mapping local port via lldpLocPortTable or ifIndex."""
+    sys_names = table_by_index(rem_walks.get("sys_name", {}), OID_LLDP_REM_SYS_NAME)
+    chassis_ids = table_by_index(rem_walks.get("chassis_id", {}), OID_LLDP_REM_CHASSIS_ID)
+    port_ids = table_by_index(rem_walks.get("port_id", {}), OID_LLDP_REM_PORT_ID)
+    port_descs = table_by_index(rem_walks.get("port_desc", {}), OID_LLDP_REM_PORT_DESC)
+    sys_descs = table_by_index(rem_walks.get("sys_desc", {}), OID_LLDP_REM_SYS_DESC)
+
+    loc_ids = {normalize_oid(k) if not k[0].isdigit() else k: v for k, v in table_by_index(loc_port_id, OID_LLDP_LOC_PORT_ID).items()}
+    loc_descs = {normalize_oid(k) if not k[0].isdigit() else k: v for k, v in table_by_index(loc_port_desc, OID_LLDP_LOC_PORT_DESC).items()}
+    # Also accept already-suffixed maps
+    if not loc_ids:
+        loc_ids = {oid_suffix(k, OID_LLDP_LOC_PORT_ID) or k: v for k, v in loc_port_id.items()}
+    if not loc_descs:
+        loc_descs = {oid_suffix(k, OID_LLDP_LOC_PORT_DESC) or k: v for k, v in loc_port_desc.items()}
+
+    keys = set(sys_names) | set(chassis_ids) | set(port_ids)
+    neighbors: list[Neighbor] = []
+    for idx in sorted(keys):
+        parts = idx.split(".")
+        if len(parts) < 3:
+            continue
+        local_port_num = expand_int_enum(parts[1])
+        remote_id = _as_text(sys_names.get(idx, "")) or _as_text(chassis_ids.get(idx, ""))
+        if not remote_id:
+            continue
+        local_port = _local_lldp_port(str(local_port_num), loc_ids, loc_descs, interfaces)
+        remote_port = _as_text(port_descs.get(idx, "")) or _as_text(port_ids.get(idx, ""))
+        neighbors.append(
+            Neighbor(
+                protocol="LLDP",
+                local_ifindex=local_port_num,
+                local_port=local_port,
+                remote_id=remote_id,
+                remote_port=remote_port,
+                remote_address="",
+                remote_platform=_as_text(sys_descs.get(idx, "")),
+                remote_chassis_id=chassis_ids.get(idx, ""),
+                remote_port_id=port_ids.get(idx, ""),
+            )
+        )
+    return neighbors
+
+
+def _local_lldp_port(
+    port_num: str,
+    loc_ids: dict[str, Any],
+    loc_descs: dict[str, Any],
+    interfaces: dict[int, str],
+) -> str:
+    for table in (loc_descs, loc_ids):
+        val = _as_text(table.get(port_num, ""))
+        if val:
+            return val
+    idx = expand_int_enum(port_num)
+    if idx in interfaces:
+        return interfaces[idx]
+    return f"port-{port_num}"
+
+
+# ---------------------------------------------------------------------------
+# Poll a seed device
+# ---------------------------------------------------------------------------
+
+def poll_device(backend: SnmpBackend, device: SeedDevice, walk_lldp: bool = True) -> DeviceSnapshot:
+    snap = DeviceSnapshot(seed_name=device.name, host=device.host, reachable=False)
+    try:
+        gets = backend.get(device.host, device.creds, [OID_SYS_NAME, OID_SYS_DESCR, OID_CDP_GLOBAL_DEVICE_ID])
+    except SnmpError as exc:
+        snap.error = str(exc)
+        return snap
+
+    snap.reachable = True
+    snap.sys_name = _as_text(gets.get(OID_SYS_NAME, "")) or device.name
+    snap.sys_descr = _as_text(gets.get(OID_SYS_DESCR, ""))
+    snap.cdp_device_id = _as_text(gets.get(OID_CDP_GLOBAL_DEVICE_ID, ""))
+
+    try:
+        if_name = backend.walk(device.host, device.creds, OID_IF_NAME)
+    except SnmpError:
+        if_name = {}
+    try:
+        if_descr = backend.walk(device.host, device.creds, OID_IF_DESCR)
+    except SnmpError:
+        if_descr = {}
+    try:
+        if_oper = backend.walk(device.host, device.creds, OID_IF_OPER)
+    except SnmpError as exc:
+        if_oper = {}
+        log.warning("ifOperStatus walk failed on %s: %s", device.host, exc)
+
+    snap.interfaces, snap.oper_status = parse_interfaces(if_name, if_descr, if_oper)
+
+    cdp_walks: dict[str, dict[str, Any]] = {}
+    try:
+        cdp_walks["device_id"] = backend.walk(device.host, device.creds, OID_CDP_DEVICE_ID)
+        cdp_walks["device_port"] = backend.walk(device.host, device.creds, OID_CDP_DEVICE_PORT)
+        try:
+            cdp_walks["address"] = backend.walk(device.host, device.creds, OID_CDP_ADDRESS)
+            cdp_walks["addr_type"] = backend.walk(device.host, device.creds, OID_CDP_ADDR_TYPE)
+        except SnmpError:
+            cdp_walks.setdefault("address", {})
+            cdp_walks.setdefault("addr_type", {})
+        try:
+            cdp_walks["platform"] = backend.walk(device.host, device.creds, OID_CDP_PLATFORM)
+        except SnmpError:
+            cdp_walks["platform"] = {}
+        snap.neighbors.extend(parse_cdp_neighbors(cdp_walks, snap.interfaces))
+    except SnmpError as exc:
+        log.info("No CDP table on %s (%s)", device.host, exc)
+
+    if walk_lldp:
+        try:
+            rem: dict[str, dict[str, Any]] = {
+                "sys_name": backend.walk(device.host, device.creds, OID_LLDP_REM_SYS_NAME),
+                "chassis_id": {},
+                "port_id": {},
+                "port_desc": {},
+                "sys_desc": {},
+            }
+            if rem["sys_name"] or True:
+                for key, oid in (
+                    ("chassis_id", OID_LLDP_REM_CHASSIS_ID),
+                    ("port_id", OID_LLDP_REM_PORT_ID),
+                    ("port_desc", OID_LLDP_REM_PORT_DESC),
+                    ("sys_desc", OID_LLDP_REM_SYS_DESC),
+                ):
+                    try:
+                        rem[key] = backend.walk(device.host, device.creds, oid)
+                    except SnmpError:
+                        rem[key] = {}
+            try:
+                loc_id = backend.walk(device.host, device.creds, OID_LLDP_LOC_PORT_ID)
+            except SnmpError:
+                loc_id = {}
+            try:
+                loc_desc = backend.walk(device.host, device.creds, OID_LLDP_LOC_PORT_DESC)
+            except SnmpError:
+                loc_desc = {}
+            snap.neighbors.extend(parse_lldp_neighbors(rem, loc_id, loc_desc, snap.interfaces))
+        except SnmpError as exc:
+            log.info("No LLDP table on %s (%s)", device.host, exc)
+
+    return snap
+
+
+def ping_host(host: str, timeout: float = 1.0) -> bool:
+    try:
+        proc = subprocess.run(
+            ["ping", "-c", "1", "-W", str(max(1, int(timeout))), host],
+            capture_output=True,
+            timeout=timeout + 2,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Topology -> Node Graph JSON
+# ---------------------------------------------------------------------------
+
+def _aliases_for(snap: DeviceSnapshot) -> set[str]:
+    aliases = {
+        normalize_device_id(snap.seed_name),
+        normalize_device_id(snap.sys_name),
+        normalize_device_id(snap.cdp_device_id),
+        normalize_device_id(snap.host),
+    }
+    return {a for a in aliases if a}
+
+
+def normalize_mac(value: Any) -> str:
+    """Return a MAC as 12 lowercase hex digits, or "" if the value is not a MAC.
+
+    Accepts bare (021122334455), colon (02:11:22:33:44:55), dash (02-11-22-33-44-55),
+    dotted (0211.2233.4455), spaced hex dumps ("02 11 22 33 44 55", net-snmp Hex-STRING),
+    and raw 6-octet values (bytes).
+    """
+    if value is None:
+        return ""
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).hex() if len(value) == 6 else ""
+    if isinstance(value, (list, tuple)) and len(value) == 6 and all(isinstance(b, int) for b in value):
+        try:
+            return bytes(value).hex()
+        except ValueError:
+            return ""
+    text = str(value).strip().strip('"')
+    if not text:
+        return ""
+    if re.fullmatch(r"[0-9A-Fa-f]{12}", text):
+        return text.lower()
+    if re.fullmatch(r"(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}", text):
+        return re.sub(r"[:\-]", "", text).lower()
+    if re.fullmatch(r"[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}", text):
+        return text.replace(".", "").lower()
+    if re.fullmatch(r"(?:[0-9A-Fa-f]{2} ){5}[0-9A-Fa-f]{2}", text):
+        return text.replace(" ", "").lower()
+    return ""
+
+
+def _platform_tokens(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3}
+
+
+def platforms_match(a: str, b: str) -> bool:
+    """Loose platform/description match: one starts with the other (LLDP sysDescr is often
+    truncated), or they share a model-like token (letters + digits, e.g. ap3000)."""
+    a_n = re.sub(r"\s+", " ", (a or "").strip().lower()).rstrip(". ")
+    b_n = re.sub(r"\s+", " ", (b or "").strip().lower()).rstrip(". ")
+    if not a_n or not b_n:
+        return False
+    if a_n.startswith(b_n) or b_n.startswith(a_n):
+        return True
+    shared = _platform_tokens(a_n) & _platform_tokens(b_n)
+    return any(re.search(r"[a-z]", w) and re.search(r"\d", w) for w in shared)
+
+
+def reconcile_cdp_lldp(snap: DeviceSnapshot) -> None:
+    """Give CDP and LLDP sightings of the same neighbour one remote_id (in place).
+
+    1. MAC match: a CDP remote_id that is a MAC equals an LLDP neighbour's chassis ID
+       (or its port ID, when that is a MAC). The friendly LLDP sysName becomes the name;
+       the CDP IP and platform are kept.
+    2. Fallback, only when the LLDP chassis ID is missing or not a MAC: same local port
+       (normalized) and matching platform/description, and exactly one candidate.
+    Different chassis MACs are never merged, even on the same port and model.
+    """
+    cdp = [n for n in snap.neighbors if n.protocol == "CDP"]
+    lldp = [n for n in snap.neighbors if n.protocol == "LLDP"]
+    if not cdp or not lldp:
+        return
+
+    def lldp_macs(n: Neighbor) -> set[str]:
+        return {m for m in (normalize_mac(n.remote_chassis_id), normalize_mac(n.remote_port_id)) if m}
+
+    merged_lldp: set[int] = set()
+    merged_cdp: set[int] = set()
+    pairs: list[tuple[Neighbor, list[Neighbor]]] = []
+
+    for c in cdp:
+        mac = normalize_mac(c.remote_id)
+        if not mac:
+            continue
+        hits = [l for l in lldp if mac in lldp_macs(l)]
+        if hits:
+            pairs.append((c, hits))
+            merged_cdp.add(id(c))
+            merged_lldp.update(id(l) for l in hits)
+
+    for c in cdp:
+        if id(c) in merged_cdp:
+            continue
+        port = port_match_key(c.local_port)
+        cands = [
+            l for l in lldp
+            if id(l) not in merged_lldp
+            and not normalize_mac(l.remote_chassis_id)
+            and port_match_key(l.local_port) == port
+            and platforms_match(c.remote_platform, l.remote_platform)
+        ]
+        # Only merge when exactly one LLDP candidate matches and no other CDP
+        # neighbour on that port could claim it.
+        rivals = [
+            o for o in cdp
+            if id(o) not in merged_cdp and port_match_key(o.local_port) == port
+            and any(platforms_match(o.remote_platform, l.remote_platform) for l in cands)
+        ]
+        if len(cands) == 1 and len(rivals) == 1:
+            pairs.append((c, cands))
+            merged_cdp.add(id(c))
+            merged_lldp.add(id(cands[0]))
+
+    for c, hits in pairs:
+        name = ""
+        for l in hits:
+            if l.remote_id and not normalize_mac(l.remote_id):
+                name = l.remote_id
+                break
+        name = name or hits[0].remote_id or c.remote_id
+        c.remote_id = name
+        for l in hits:
+            l.remote_id = name
+            if c.remote_address and not l.remote_address:
+                l.remote_address = c.remote_address
+            if c.remote_platform:
+                l.remote_platform = c.remote_platform
+            # Same device on the same local port: use one remote port label so the
+            # CDP and LLDP sightings collapse into a single edge.
+            if port_match_key(l.local_port) == port_match_key(c.local_port):
+                l.remote_port = c.remote_port or l.remote_port
+                # fa1 vs fastethernet1: use one local port label so the edge key matches.
+                l.local_port = c.local_port or l.local_port
+
+
+def reconcile_all(snapshots: list[DeviceSnapshot]) -> None:
+    for snap in snapshots:
+        reconcile_cdp_lldp(snap)
+
+
+def build_topology(
+    snapshots: list[DeviceSnapshot],
+    probe_unmanaged: bool = False,
+    default_creds: SnmpCreds | None = None,
+    backend: SnmpBackend | None = None,
+    probe_ping: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Turn device snapshots into Node Graph nodes and edges.
+
+    Node color: green = seed up, red = seed down, gray = unmanaged neighbor.
+    Edges are deduped bidirectionally. mainstat is local/remote ports;
+    color follows operational status of the known side(s).
+    """
+    reconcile_all(snapshots)
+
+    # Choose a stable node id: prefer sysName, then configured name, then host
+    def node_id_for(snap: DeviceSnapshot) -> str:
+        return snap.sys_name or snap.seed_name or snap.host
+
+    alias_to_id: dict[str, str] = {}
+    nodes_by_id: dict[str, dict[str, Any]] = {}
+
+    for snap in snapshots:
+        nid = node_id_for(snap)
+        if snap.reachable:
+            color, status, role = COLOR_UP, "Up", "seed"
+        else:
+            color, status, role = COLOR_DOWN, "Down", "seed"
+        nodes_by_id[nid] = make_node(
+            nid,
+            title=nid,
+            subtitle=snap.host if snap.host != nid else (snap.sys_descr[:40] if snap.sys_descr else "seed"),
+            mainstat=status,
+            secondarystat=snap.host,
+            color=color,
+            details={
+                "ip": snap.host,
+                "role": role,
+                "status": status,
+                "sysName": snap.sys_name or snap.seed_name,
+                "seedName": snap.seed_name,
+                "error": snap.error,
+            },
+        )
+        for alias in _aliases_for(snap):
+            alias_to_id[alias] = nid
+
+    # Collect unique unmanaged neighbors (and optionally probe them)
+    unmanaged: dict[str, dict[str, str]] = {}
+    for snap in snapshots:
+        for neigh in snap.neighbors:
+            key = normalize_device_id(neigh.remote_id)
+            if not key:
+                continue
+            if key in alias_to_id:
+                continue
+            entry = unmanaged.setdefault(
+                key,
+                {
+                    "title": neigh.remote_id,
+                    "ip": neigh.remote_address,
+                    "platform": neigh.remote_platform,
+                },
+            )
+            if neigh.remote_address and not entry.get("ip"):
+                entry["ip"] = neigh.remote_address
+            if neigh.remote_platform and not entry.get("platform"):
+                entry["platform"] = neigh.remote_platform
+
+    if probe_unmanaged and (backend is not None or probe_ping):
+        for key, entry in unmanaged.items():
+            target = entry.get("ip") or ""
+            if not target:
+                continue
+            snmp_ok = False
+            if backend is not None and default_creds is not None:
+                try:
+                    got = backend.get(target, default_creds, [OID_SYS_NAME])
+                    name = _as_text(got.get(OID_SYS_NAME, ""))
+                    if name:
+                        entry["title"] = name
+                        entry["sysName"] = name
+                    snmp_ok = True
+                except SnmpError:
+                    snmp_ok = False
+            ping_ok = ping_host(target) if probe_ping else False
+            entry["probe"] = "snmp" if snmp_ok else ("ping" if ping_ok else "none")
+
+    for key, entry in unmanaged.items():
+        nid = entry["title"]
+        # Avoid colliding with a seed id
+        if nid in nodes_by_id:
+            nid = f"{nid} (unmanaged)"
+        nodes_by_id[nid] = make_node(
+            nid,
+            title=entry["title"],
+            subtitle=entry.get("platform") or entry.get("ip") or "unmanaged neighbor",
+            mainstat="Unmanaged",
+            secondarystat=entry.get("ip") or "",
+            color=COLOR_UNMANAGED,
+            details={
+                "ip": entry.get("ip", ""),
+                "role": "unmanaged",
+                "status": "unmanaged",
+                "platform": entry.get("platform", ""),
+                "probe": entry.get("probe", ""),
+            },
+        )
+        alias_to_id[key] = nid
+        alias_to_id[normalize_device_id(entry["title"])] = nid
+
+    def resolve(remote_id: str) -> str | None:
+        return alias_to_id.get(normalize_device_id(remote_id))
+
+    # Build edges, dedupe CDP+LLDP and both directions
+    edges_acc: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    for snap in snapshots:
+        src = node_id_for(snap)
+        for neigh in snap.neighbors:
+            dst = resolve(neigh.remote_id)
+            if not dst or dst == src:
+                continue
+            local_oper = None
+            if neigh.local_ifindex is not None:
+                local_oper = snap.oper_status.get(neigh.local_ifindex)
+            key = edge_pair_key(src, neigh.local_port, dst, neigh.remote_port)
+            # Map this sighting's ports onto the ordered key
+            if (src, normalize_port(neigh.local_port) or neigh.local_port) == (key[0], key[1]):
+                label_a, label_b = neigh.local_port, neigh.remote_port
+            else:
+                label_a, label_b = neigh.remote_port, neigh.local_port
+            existing = edges_acc.get(key)
+            protocols = {neigh.protocol}
+            opers = [local_oper] if local_oper is not None else []
+            if existing:
+                protocols |= set(existing["_protocols"])
+                opers = existing["_opers"] + opers
+                label_a = prefer_port_label(existing["local_port"], label_a)
+                label_b = prefer_port_label(existing["remote_port"], label_b)
+            up = all(is_oper_up(o) for o in opers) if opers else True
+            main = f"{label_a} ↔ {label_b}"
+            edges_acc[key] = {
+                "_protocols": sorted(protocols),
+                "_opers": opers,
+                "src": key[0],
+                "dst": key[2],
+                "local_port": label_a,
+                "remote_port": label_b,
+                "up": up,
+                "main": main,
+            }
+
+    edges: list[dict[str, Any]] = []
+    for key, rec in edges_acc.items():
+        eid = f"{key[0]}|{normalize_port(key[1])}|{key[2]}|{normalize_port(key[3])}"
+        status = "Up" if rec["up"] else "Down"
+        edges.append(
+            make_edge(
+                eid,
+                source=rec["src"],
+                target=rec["dst"],
+                mainstat=rec["main"],
+                secondarystat=status,
+                color=COLOR_UP if rec["up"] else COLOR_DOWN,
+                details={
+                    "local_port": rec["local_port"],
+                    "remote_port": rec["remote_port"],
+                    "protocol": ",".join(rec["_protocols"]),
+                    "oper": status,
+                },
+            )
+        )
+
+    meta = {
+        "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "seed_devices": len(snapshots),
+        "reachable": sum(1 for s in snapshots if s.reachable),
+        "nodes": len(nodes_by_id),
+        "edges": len(edges),
+    }
+    return list(nodes_by_id.values()), edges, meta
+
+
+def make_node(
+    nid: str,
+    title: str,
+    subtitle: str,
+    mainstat: str,
+    secondarystat: str,
+    color: str,
+    details: dict[str, str],
+) -> dict[str, Any]:
+    """Node Graph node. Official Grafana fields are lowercase; Infinity docs use camelCase."""
+    node: dict[str, Any] = {
+        "id": nid,
+        "title": title,
+        "subtitle": subtitle or "",
+        "subTitle": subtitle or "",
+        "mainstat": mainstat,
+        "mainStat": mainstat,
+        "secondarystat": secondarystat or "",
+        "secondaryStat": secondarystat or "",
+        "color": color,
+    }
+    for k, v in details.items():
+        if v:
+            node[f"detail__{k}"] = v
+    return node
+
+
+def make_edge(
+    eid: str,
+    source: str,
+    target: str,
+    mainstat: str,
+    secondarystat: str,
+    color: str,
+    details: dict[str, str],
+) -> dict[str, Any]:
+    edge: dict[str, Any] = {
+        "id": eid,
+        "source": source,
+        "target": target,
+        "mainstat": mainstat,
+        "mainStat": mainstat,
+        "secondarystat": secondarystat,
+        "secondaryStat": secondarystat,
+        "color": color,
+        "thickness": 3 if secondarystat == "Up" else 2,
+    }
+    for k, v in details.items():
+        if v:
+            edge[f"detail__{k}"] = v
+    return edge
+
+
+def graph_payload(nodes: list[dict], edges: list[dict], meta: dict | None = None) -> dict[str, Any]:
+    payload = {"nodes": nodes, "edges": edges}
+    if meta:
+        payload["meta"] = meta
+    return payload
+
+
+# ---------------------------------------------------------------------------
+# Sample (generic, no customer data)
+# ---------------------------------------------------------------------------
+
+def sample_snapshots() -> list[DeviceSnapshot]:
+    """Synthetic lab topology used for the bundled example JSON and preview PNG."""
+    edge = DeviceSnapshot(
+        seed_name="edge-fw-01",
+        host="192.0.2.1",
+        reachable=True,
+        sys_name="edge-fw-01",
+        sys_descr="Example edge firewall",
+        cdp_device_id="edge-fw-01",
+        interfaces={1: "Gi0/0", 2: "Gi0/1"},
+        oper_status={1: 1, 2: 1},
+        neighbors=[
+            Neighbor("CDP", 2, "Gi0/1", "core-sw-01", "Gi1/0/1", "192.0.2.10", "Catalyst switch"),
+            Neighbor("CDP", 1, "Gi0/0", "wan-peer-01", "Gi0/0", "192.0.2.254", "WAN CPE"),
+        ],
+    )
+    core = DeviceSnapshot(
+        seed_name="core-sw-01",
+        host="192.0.2.10",
+        reachable=True,
+        sys_name="core-sw-01",
+        sys_descr="Example core switch",
+        cdp_device_id="core-sw-01",
+        interfaces={1: "GigabitEthernet1/0/1", 2: "GigabitEthernet1/0/2", 3: "GigabitEthernet1/0/3", 24: "GigabitEthernet1/0/24"},
+        oper_status={1: 1, 2: 1, 3: 2, 24: 1},
+        neighbors=[
+            Neighbor("CDP", 1, "GigabitEthernet1/0/1", "edge-fw-01", "GigabitEthernet0/1", "192.0.2.1", "Edge firewall"),
+            Neighbor("CDP", 2, "GigabitEthernet1/0/2", "access-sw-01", "Gi1/0/24", "192.0.2.11", "Access switch"),
+            Neighbor("CDP", 3, "GigabitEthernet1/0/3", "access-sw-02", "Gi1/0/24", "192.0.2.12", "Access switch"),
+            Neighbor("LLDP", 24, "GigabitEthernet1/0/24", "core-sw-01", "Gi1/0/24", "", ""),  # ignored self
+        ],
+    )
+    access1 = DeviceSnapshot(
+        seed_name="access-sw-01",
+        host="192.0.2.11",
+        reachable=True,
+        sys_name="access-sw-01",
+        sys_descr="Example access switch",
+        cdp_device_id="access-sw-01.lab.example",
+        interfaces={24: "Gi1/0/24", 1: "Gi1/0/1", 2: "Gi1/0/2"},
+        oper_status={24: 1, 1: 1, 2: 1},
+        neighbors=[
+            Neighbor("CDP", 24, "Gi1/0/24", "core-sw-01", "Gi1/0/2", "192.0.2.10", "Catalyst switch"),
+            Neighbor("CDP", 1, "Gi1/0/1", "ap-floor1-01", "Port 0", "192.0.2.21", "Wireless AP"),
+            Neighbor("CDP", 2, "Gi1/0/2", "ap-floor1-02", "Port 0", "192.0.2.22", "Wireless AP"),
+        ],
+    )
+    access2 = DeviceSnapshot(
+        seed_name="access-sw-02",
+        host="192.0.2.12",
+        reachable=False,
+        sys_name="access-sw-02",
+        sys_descr="Example access switch",
+        error="SNMP timeout",
+        interfaces={},
+        oper_status={},
+        neighbors=[],
+    )
+    return [edge, core, access1, access2]
+
+
+# ---------------------------------------------------------------------------
+# Optional Kentik NMS source (documented Query Data + Show API Call workflow)
+# ---------------------------------------------------------------------------
+
+# Query Data method of the V5 Query API (US / EU).
+# The same KB article also shows https://api.kentik.com/api/next/v5/query/topXdata
+# as the HTTP request URL. Override with KENTIK_QUERY_URL or defaults.kentik.query_url
+# using the exact URL from Metrics Explorer → Actions → Show API Call → For Data.
+KENTIK_QUERY_URLS = {
+    "US": "https://api.kentik.com/api/v5/query/topXdata",
+    "EU": "https://api.kentik.eu/api/v5/query/topXdata",
+}
+
+# Public NMS MetricsSchemaService (api-schema-public proto/kentik/nms/v202505):
+# GET /nms/v202505/metrics_schema — schema catalog, not a data query.
+KENTIK_SCHEMA_URLS = {
+    "US": "https://grpc.api.kentik.com/nms/v202505/metrics_schema",
+    "EU": "https://grpc.api.kentik.eu/nms/v202505/metrics_schema",
+}
+
+
+def kentik_auth_headers(email: str, token: str) -> dict[str, str]:
+    """Documented V5/V6 auth headers (KB: Authentication & Base URLs)."""
+    return {
+        "X-CH-Auth-Email": email,
+        "X-CH-Auth-API-Token": token,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+
+def kentik_query_url(region: str, override: str | None = None) -> str:
+    if override:
+        return override
+    key = (region or "US").strip().upper()
+    if key in KENTIK_QUERY_URLS:
+        return KENTIK_QUERY_URLS[key]
+    # Custom region: require an explicit URL
+    raise ValueError("Custom Kentik region requires defaults.kentik.query_url or KENTIK_QUERY_URL")
+
+
+def kentik_schema_url(region: str, override: str | None = None) -> str:
+    if override:
+        return override
+    key = (region or "US").strip().upper()
+    if key in KENTIK_SCHEMA_URLS:
+        return KENTIK_SCHEMA_URLS[key]
+    raise ValueError("Custom Kentik region requires defaults.kentik.schema_url")
+
+
+def kentik_http_json(method: str, url: str, headers: dict[str, str], body: Any | None = None, timeout: float = 60.0) -> Any:
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(f"Kentik HTTP {exc.code} on {url}: {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Kentik request failed for {url}: {exc}") from exc
+    if not raw.strip():
+        return {}
+    return json.loads(raw)
+
+
+def load_show_api_call_body(path: Path) -> dict[str, Any] | None:
+    """Load a JSON body copied from Metrics Explorer Show API Call.
+
+    Placeholder files (empty queries or comment-only) are skipped. The poller
+    does not invent a Query API body.
+    """
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} must be a JSON object (the Show API Call body)")
+    # Placeholder detections
+    keys = {k for k in data if not k.startswith("_")}
+    if not keys:
+        return None
+    if keys <= {"queries"} and not data.get("queries"):
+        return None
+    return data
+
+
+def extract_query_rows(payload: Any) -> list[dict[str, Any]]:
+    """Pull row objects out of a Query Data / Metrics Explorer response.
+
+    Accepts the Metrics Explorer snippet shape documented in NMS Overview
+    ({"data": [...]}) and the V5 Query Data wrapper ({"results":[{"data":[...]}]}).
+    """
+    if isinstance(payload, list):
+        return [x for x in payload if isinstance(x, dict)]
+    if not isinstance(payload, dict):
+        return []
+    data = payload.get("data")
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    results = payload.get("results")
+    rows: list[dict[str, Any]] = []
+    if isinstance(results, list):
+        for item in results:
+            if isinstance(item, dict) and isinstance(item.get("data"), list):
+                rows.extend(x for x in item["data"] if isinstance(x, dict))
+            elif isinstance(item, dict) and "data" not in item:
+                rows.append(item)
+    return rows
+
+
+def _norm_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def row_get(row: dict[str, Any], *names: str) -> Any:
+    """Look up a field under several possible names, including last_<metric>."""
+    wanted = {_norm_key(n) for n in names if n}
+    for key, val in row.items():
+        if _norm_key(key) in wanted or _norm_key(key.removeprefix("last_")) in wanted:
+            if not isinstance(val, (list, dict)):
+                return val
+    ts = row.get("timeseries") or row.get("timeSeries")
+    if isinstance(ts, list) and ts:
+        last = ts[-1]
+        if isinstance(last, dict):
+            for key, val in last.items():
+                if _norm_key(key) in wanted and not isinstance(val, (list, dict)):
+                    return val
+    return None
+
+
+def is_online_value(value: Any) -> bool | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"1", "up", "online", "true", "yes"}:
+        return True
+    if text in {"0", "2", "down", "offline", "false", "no", "unknown"}:
+        return False
+    try:
+        return int(float(text)) == 1
+    except ValueError:
+        return None
+
+
+def snapshots_from_kentik_rows(
+    system_rows: list[dict[str, Any]],
+    interface_rows: list[dict[str, Any]],
+    neighbor_rows: list[tuple[str, dict[str, Any]]],
+    field_map: dict[str, str] | None = None,
+) -> list[DeviceSnapshot]:
+    """Build DeviceSnapshot objects from Metrics Explorer / Query Data rows."""
+    fmap = field_map or {}
+    dev_keys = [fmap.get("device_name") or "device_name", "deviceName", "sysName", "device"]
+    ip_keys = [fmap.get("device_ip") or "device_ip", "deviceIp", "ip"]
+    id_keys = [fmap.get("device_id") or "device_id", "deviceId"]
+    ifname_keys = [fmap.get("interface_name") or "name", "interface_name", "interfaceName", "local-interface", "local_interface"]
+    ifindex_keys = [fmap.get("ifindex") or "ifindex", "ifIndex"]
+    online_keys = [fmap.get("online") or "online", "status"]
+    oper_keys = [fmap.get("oper_status") or "oper-status", "oper_status", "operstatus", "Oper status"]
+    rem_id_keys = [fmap.get("remote_id") or "neighbor-device", "neighbor_device", "remote-sysname", "remote_sysname", "remotesysname", "lldpRemSysName"]
+    rem_port_keys = [fmap.get("remote_port") or "neighbor-port", "neighbor_port", "remote-port-id", "remote_port_id", "remote-port", "lldpRemPortId", "remote-port-desc"]
+    rem_plat_keys = [fmap.get("remote_platform") or "neighbor-platform", "neighbor_platform", "remote-port-desc", "lldpRemPortDesc"]
+
+    by_alias: dict[str, DeviceSnapshot] = {}
+
+    def ensure(name: str, host: str = "") -> DeviceSnapshot:
+        key = normalize_device_id(name) or name
+        snap = by_alias.get(key)
+        if snap is None:
+            snap = DeviceSnapshot(seed_name=name, host=host or name, reachable=True, sys_name=name)
+            by_alias[key] = snap
+        elif host and (snap.host == snap.seed_name or snap.host == snap.sys_name):
+            snap.host = host
+        return snap
+
+    for row in system_rows:
+        name = _as_text(row_get(row, *dev_keys) or "")
+        if not name:
+            continue
+        host = _as_text(row_get(row, *ip_keys) or "") or name
+        snap = ensure(name, host)
+        online = is_online_value(row_get(row, *online_keys))
+        if online is False:
+            snap.reachable = False
+            snap.error = snap.error or "Kentik /system online is down"
+        elif online is True:
+            snap.reachable = True
+
+    for row in interface_rows:
+        name = _as_text(row_get(row, *dev_keys) or "")
+        if not name:
+            continue
+        snap = ensure(name)
+        ifname = _as_text(row_get(row, *ifname_keys) or "")
+        ifindex = expand_int_enum(row_get(row, *ifindex_keys))
+        if ifindex is None:
+            # Synthesize a stable index from the name so edges can still key locally
+            ifindex = abs(hash(ifname or name)) % 100000 + 1
+        if ifname:
+            snap.interfaces[ifindex] = ifname
+        oper = row_get(row, *oper_keys)
+        if oper is not None:
+            code = expand_int_enum(oper)
+            if code is None:
+                label = if_oper_status_label(oper)
+                code = 1 if label == "up" else 2
+            snap.oper_status[ifindex] = code
+
+    for protocol, row in neighbor_rows:
+        name = _as_text(row_get(row, *dev_keys) or "")
+        remote = _as_text(row_get(row, *rem_id_keys) or "")
+        if not name or not remote:
+            continue
+        snap = ensure(name)
+        ifname = _as_text(row_get(row, *ifname_keys) or "")
+        ifindex = expand_int_enum(row_get(row, *ifindex_keys))
+        if ifindex is None and ifname:
+            # Reuse an existing ifIndex for the same name when we have one
+            for idx, existing in snap.interfaces.items():
+                if normalize_port(existing) == normalize_port(ifname):
+                    ifindex = idx
+                    break
+        if ifindex is None:
+            ifindex = abs(hash(ifname or remote)) % 100000 + 1
+        if ifname and ifindex not in snap.interfaces:
+            snap.interfaces[ifindex] = ifname
+        snap.neighbors.append(
+            Neighbor(
+                protocol=protocol,
+                local_ifindex=ifindex,
+                local_port=ifname or f"ifIndex-{ifindex}",
+                remote_id=remote,
+                remote_port=_as_text(row_get(row, *rem_port_keys) or ""),
+                remote_address="",
+                remote_platform=_as_text(row_get(row, *rem_plat_keys) or ""),
+            )
+        )
+
+    return list(by_alias.values())
+
+
+def merge_snapshots(primary: list[DeviceSnapshot], secondary: list[DeviceSnapshot]) -> list[DeviceSnapshot]:
+    """Merge two snapshot lists. Primary wins for reachability; neighbors are unioned."""
+    by_alias: dict[str, DeviceSnapshot] = {}
+
+    def aliases(snap: DeviceSnapshot) -> set[str]:
+        return {a for a in {normalize_device_id(snap.seed_name), normalize_device_id(snap.sys_name), normalize_device_id(snap.host)} if a}
+
+    def add(snap: DeviceSnapshot, overwrite_status: bool) -> None:
+        existing = None
+        for a in aliases(snap):
+            if a in by_alias:
+                existing = by_alias[a]
+                break
+        if existing is None:
+            by_alias[normalize_device_id(snap.sys_name or snap.seed_name) or snap.seed_name] = snap
+            return
+        if overwrite_status:
+            existing.reachable = snap.reachable
+            if snap.error:
+                existing.error = snap.error
+            if snap.host and existing.host in {existing.seed_name, existing.sys_name}:
+                existing.host = snap.host
+        for idx, name in snap.interfaces.items():
+            existing.interfaces.setdefault(idx, name)
+        for idx, oper in snap.oper_status.items():
+            if overwrite_status or idx not in existing.oper_status:
+                existing.oper_status[idx] = oper
+        have = {(n.protocol, normalize_device_id(n.remote_id), normalize_port(n.local_port), normalize_port(n.remote_port)) for n in existing.neighbors}
+        for neigh in snap.neighbors:
+            key = (neigh.protocol, normalize_device_id(neigh.remote_id), normalize_port(neigh.local_port), normalize_port(neigh.remote_port))
+            if key not in have:
+                existing.neighbors.append(neigh)
+                have.add(key)
+        for a in aliases(snap):
+            by_alias[a] = existing
+
+    for snap in primary:
+        add(snap, overwrite_status=True)
+    for snap in secondary:
+        add(snap, overwrite_status=False)
+    # Unique by identity
+    seen: set[int] = set()
+    out: list[DeviceSnapshot] = []
+    for snap in by_alias.values():
+        if id(snap) in seen:
+            continue
+        seen.add(id(snap))
+        out.append(snap)
+    return out
+
+
+def poll_kentik(options: dict[str, Any]) -> tuple[list[DeviceSnapshot], dict[str, Any]]:
+    """Run pasted Show API Call queries against the Query Data method."""
+    email = options.get("kentik_email") or ""
+    token = options.get("kentik_token") or ""
+    if not email or not token:
+        raise RuntimeError("Kentik source requires KENTIK_EMAIL and KENTIK_TOKEN (or KENTIK_API_TOKEN)")
+    url = kentik_query_url(options.get("kentik_region") or "US", options.get("kentik_query_url"))
+    headers = kentik_auth_headers(email, token)
+    timeout = float(options.get("kentik_timeout") or 60)
+    field_map = options.get("kentik_field_map") or {}
+    meta = {"kentik_query_url": url, "kentik_queries": []}
+
+    def run_named(label: str, path: str | None) -> list[dict[str, Any]]:
+        if not path:
+            return []
+        body = load_show_api_call_body(Path(path))
+        if body is None:
+            log.info("Kentik %s query skipped (missing or placeholder file: %s)", label, path)
+            return []
+        payload = kentik_http_json("POST", url, headers, body, timeout=timeout)
+        rows = extract_query_rows(payload)
+        meta["kentik_queries"].append({"name": label, "rows": len(rows), "file": path})
+        log.info("Kentik %s query returned %d rows", label, len(rows))
+        return rows
+
+    system_rows = run_named("system", options.get("kentik_system_query"))
+    iface_rows = run_named("interfaces", options.get("kentik_interfaces_query"))
+    neighbors: list[tuple[str, dict[str, Any]]] = []
+    for row in run_named("lldp", options.get("kentik_lldp_query")):
+        neighbors.append(("LLDP", row))
+    for row in run_named("cdp", options.get("kentik_cdp_query")):
+        # CDP measurement path is not in public docs; only used if you supply a Show API Call file.
+        neighbors.append(("CDP", row))
+    snaps = snapshots_from_kentik_rows(system_rows, iface_rows, neighbors, field_map)
+    meta["kentik_devices"] = len(snaps)
+    meta["kentik_neighbors"] = sum(len(s.neighbors) for s in snaps)
+    return snaps, meta
+
+
+def list_kentik_measurements(options: dict[str, Any]) -> dict[str, Any]:
+    """GET the public MetricsSchemaService catalog (not time-series data)."""
+    email = options.get("kentik_email") or ""
+    token = options.get("kentik_token") or ""
+    if not email or not token:
+        raise RuntimeError("KENTIK_EMAIL and KENTIK_TOKEN are required")
+    url = kentik_schema_url(options.get("kentik_region") or "US", options.get("kentik_schema_url"))
+    payload = kentik_http_json("GET", url, kentik_auth_headers(email, token), None, timeout=float(options.get("kentik_timeout") or 60))
+    schema = payload.get("schema") or payload
+    measurements = (schema.get("measurements") or {}) if isinstance(schema, dict) else {}
+    names = sorted(measurements)
+    interesting = [n for n in names if re.search(r"cdp|lldp|system|interfaces/counters", n, re.I)]
+    return {"url": url, "count": len(names), "matching_cdp_lldp_system_interfaces": interesting, "all": names}
+
+
+# ---------------------------------------------------------------------------
+# Config, HTTP server, main loop
+# ---------------------------------------------------------------------------
+
+def load_config(path: Path) -> dict[str, Any]:
+    if yaml is None:
+        raise SystemExit("PyYAML is required to read devices.yaml. pip install pyyaml")
+    text = expand_env(path.read_text())
+    data = yaml.safe_load(text) or {}
+    if not isinstance(data, dict):
+        raise SystemExit("devices.yaml must be a mapping")
+    return data
+
+
+def devices_from_config(cfg: dict[str, Any]) -> tuple[list[SeedDevice], SnmpCreds, dict[str, Any]]:
+    defaults_raw = (cfg.get("defaults") or {}).get("snmp") or {}
+    default_creds = SnmpCreds.from_dict(defaults_raw)
+    # Allow SNMP_COMMUNITY to override when the yaml still says public/placeholder
+    env_comm = os.environ.get("SNMP_COMMUNITY")
+    if env_comm and default_creds.community in {"public", "", "${SNMP_COMMUNITY}"}:
+        default_creds.community = env_comm
+    poll = (cfg.get("defaults") or {}).get("poll") or {}
+    listen = (cfg.get("defaults") or {}).get("listen") or {}
+    devices: list[SeedDevice] = []
+    for row in cfg.get("devices") or []:
+        creds = SnmpCreds.from_dict(row.get("snmp"), default_creds)
+        devices.append(
+            SeedDevice(
+                name=str(row.get("name") or row.get("host")),
+                host=str(row["host"]),
+                creds=creds,
+                probe_ping=bool(row.get("probe_ping", poll.get("probe_ping", False))),
+            )
+        )
+    kentik = (cfg.get("defaults") or {}).get("kentik") or {}
+    source = str(
+        poll.get("source")
+        or kentik.get("source")
+        or os.environ.get("POLL_SOURCE")
+        or "snmp"
+    ).strip().lower()
+    if source in {"kentik+snmp", "snmp+kentik"}:
+        source = "both"
+    options = {
+        "interval_seconds": int(poll.get("interval_seconds") or os.environ.get("POLL_INTERVAL") or 120),
+        "walk_lldp": bool(poll.get("walk_lldp", True)),
+        "probe_unmanaged": bool(poll.get("probe_unmanaged", False)),
+        "probe_ping": bool(poll.get("probe_ping", False)),
+        "host": listen.get("host") or os.environ.get("LISTEN_HOST") or "0.0.0.0",
+        "port": int(listen.get("port") or os.environ.get("LISTEN_PORT") or 8080),
+        "output_dir": listen.get("output_dir") or os.environ.get("OUTPUT_DIR") or "data",
+        "source": source,
+        "kentik_email": expand_env(str(kentik.get("email") or os.environ.get("KENTIK_EMAIL") or "")),
+        "kentik_token": expand_env(str(kentik.get("token") or os.environ.get("KENTIK_TOKEN") or os.environ.get("KENTIK_API_TOKEN") or "")),
+        "kentik_region": str(kentik.get("region") or os.environ.get("KENTIK_REGION") or "US"),
+        "kentik_query_url": expand_env(str(kentik.get("query_url") or os.environ.get("KENTIK_QUERY_URL") or "")),
+        "kentik_schema_url": expand_env(str(kentik.get("schema_url") or os.environ.get("KENTIK_SCHEMA_URL") or "")),
+        "kentik_timeout": float(kentik.get("timeout") or os.environ.get("KENTIK_TIMEOUT") or 60),
+        "kentik_system_query": kentik.get("system_query") or kentik.get("queries", {}).get("system"),
+        "kentik_interfaces_query": kentik.get("interfaces_query") or kentik.get("queries", {}).get("interfaces"),
+        "kentik_lldp_query": kentik.get("lldp_query") or kentik.get("queries", {}).get("lldp"),
+        "kentik_cdp_query": kentik.get("cdp_query") or kentik.get("queries", {}).get("cdp"),
+        "kentik_field_map": kentik.get("field_map") or {},
+        "snmp_fallback": bool(kentik.get("snmp_fallback", True)),
+    }
+    return devices, default_creds, options
+
+
+class TopologyState:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.payload: dict[str, Any] = graph_payload([], [], {"updated": None, "error": "not polled yet"})
+        self.last_error: str = ""
+        self.output_dir = Path("data")
+
+    def update(self, payload: dict[str, Any]) -> None:
+        with self.lock:
+            self.payload = payload
+            self.last_error = ""
+        self._write_files(payload)
+
+    def fail(self, message: str) -> None:
+        with self.lock:
+            self.last_error = message
+            meta = dict(self.payload.get("meta") or {})
+            meta["error"] = message
+            self.payload = {**self.payload, "meta": meta}
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            return json.loads(json.dumps(self.payload))
+
+    def _write_files(self, payload: dict[str, Any]) -> None:
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_write(self.output_dir / "graph.json", payload)
+        _atomic_write(self.output_dir / "nodes.json", payload.get("nodes", []))
+        _atomic_write(self.output_dir / "edges.json", payload.get("edges", []))
+
+
+def _atomic_write(path: Path, obj: Any) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=2) + "\n")
+    tmp.replace(path)
+
+
+STATE = TopologyState()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args: Any) -> None:
+        log.debug("%s - " + fmt, self.address_string(), *args)
+
+    def _send(self, code: int, body: Any, content_type: str = "application/json") -> None:
+        data = body if isinstance(body, (bytes, bytearray)) else json.dumps(body, indent=2).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "*")
+        self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path.rstrip("/") or "/"
+        payload = STATE.snapshot()
+        if path in {"/", "/graph.json", "/graph"}:
+            self._send(200, payload)
+        elif path in {"/nodes.json", "/nodes"}:
+            self._send(200, payload.get("nodes", []))
+        elif path in {"/edges.json", "/edges"}:
+            self._send(200, payload.get("edges", []))
+        elif path in {"/health", "/healthz"}:
+            meta = payload.get("meta") or {}
+            ok = not meta.get("error") or meta.get("updated")
+            self._send(
+                200 if ok else 503,
+                {
+                    "status": "ok" if ok else "error",
+                    "meta": meta,
+                    "last_error": STATE.last_error,
+                },
+            )
+        else:
+            self._send(404, {"error": "not found", "paths": ["/graph.json", "/nodes.json", "/edges.json", "/health"]})
+
+
+def poll_snmp_devices(devices: list[SeedDevice], options: dict[str, Any], backend: SnmpBackend) -> list[DeviceSnapshot]:
+    snapshots: list[DeviceSnapshot] = []
+    for dev in devices:
+        log.info("SNMP polling %s (%s)", dev.name, dev.host)
+        snap = poll_device(backend, dev, walk_lldp=options.get("walk_lldp", True))
+        if snap.reachable:
+            log.info(
+                "  %s sysName=%s neighbors=%d interfaces=%d",
+                dev.host,
+                snap.sys_name,
+                len(snap.neighbors),
+                len(snap.interfaces),
+            )
+        else:
+            log.warning("  %s unreachable: %s", dev.host, snap.error)
+        snapshots.append(snap)
+    return snapshots
+
+
+def run_poll(
+    devices: list[SeedDevice],
+    options: dict[str, Any],
+    default_creds: SnmpCreds,
+    backend: SnmpBackend | None,
+) -> dict[str, Any]:
+    t0 = time.time()
+    source = options.get("source") or "snmp"
+    kentik_snaps: list[DeviceSnapshot] = []
+    snmp_snaps: list[DeviceSnapshot] = []
+    kentik_meta: dict[str, Any] = {}
+    if source in {"kentik", "both"}:
+        kentik_snaps, kentik_meta = poll_kentik(options)
+    need_snmp = source in {"snmp", "both"}
+    if source == "kentik" and options.get("snmp_fallback") and devices:
+        if not any(s.neighbors for s in kentik_snaps):
+            log.info("No Kentik neighbor rows; falling back to SNMP for CDP/LLDP links")
+            need_snmp = True
+    if need_snmp:
+        if backend is None:
+            raise RuntimeError("SNMP backend is required for source=%s" % source)
+        snmp_snaps = poll_snmp_devices(devices, options, backend)
+    if kentik_snaps and snmp_snaps:
+        snapshots = merge_snapshots(kentik_snaps, snmp_snaps)
+    else:
+        snapshots = kentik_snaps or snmp_snaps
+    nodes, edges, meta = build_topology(
+        snapshots,
+        probe_unmanaged=options.get("probe_unmanaged", False),
+        default_creds=default_creds,
+        backend=backend if (backend is not None and options.get("probe_unmanaged")) else None,
+        probe_ping=options.get("probe_ping", False),
+    )
+    meta["poll_seconds"] = round(time.time() - t0, 2)
+    meta["source"] = source
+    meta["backend"] = (backend.name if backend is not None else "kentik")
+    meta.update(kentik_meta)
+    payload = graph_payload(nodes, edges, meta)
+    STATE.update(payload)
+    log.info(
+        "Wrote %d nodes, %d edges in %ss (source=%s)",
+        len(nodes),
+        len(edges),
+        meta["poll_seconds"],
+        source,
+    )
+    return payload
+
+
+def serve_forever(host: str, port: int, stop: threading.Event) -> None:
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.timeout = 0.5
+    log.info("HTTP listening on http://%s:%s (graph.json, nodes.json, edges.json)", host, port)
+    try:
+        while not stop.is_set():
+            httpd.handle_request()
+    finally:
+        httpd.server_close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="CDP/LLDP poller for Grafana Node Graph")
+    parser.add_argument("--config", default=os.environ.get("DEVICES_YAML", "devices.yaml"), help="Path to devices.yaml")
+    parser.add_argument("--once", action="store_true", help="Poll once, write JSON, and exit")
+    parser.add_argument("--sample", action="store_true", help="Write bundled example JSON (no SNMP) and exit")
+    parser.add_argument("--output-dir", default=None, help="Directory for nodes.json / edges.json / graph.json")
+    parser.add_argument("--backend", default=None, help="auto, net-snmp, or pysnmp")
+    parser.add_argument("--source", default=None, help="snmp (default), kentik, or both")
+    parser.add_argument(
+        "--list-kentik-schema",
+        action="store_true",
+        help="GET /nms/v202505/metrics_schema and print measurement names (catalog only)",
+    )
+    parser.add_argument("--log-level", default=os.environ.get("LOG_LEVEL", "INFO"))
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=getattr(logging, args.log_level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+
+    sample_mode = args.sample or os.environ.get("SAMPLE_DATA", "").lower() in {"1", "true", "yes"}
+    if sample_mode:
+        out = Path(args.output_dir or os.environ.get("OUTPUT_DIR") or ("sample" if args.sample else "data"))
+        STATE.output_dir = out
+        nodes, edges, meta = build_topology(sample_snapshots())
+        meta["note"] = "Bundled example data. Not from a real network."
+        payload = graph_payload(nodes, edges, meta)
+        STATE.update(payload)
+        log.info("Wrote example graph to %s", out)
+        if args.once or (args.sample and os.environ.get("SAMPLE_DATA", "").lower() not in {"1", "true", "yes"}):
+            return 0
+        # Serve the example over HTTP so Grafana can be demoed without SNMP.
+        stop = threading.Event()
+
+        def _stop(*_a: Any) -> None:
+            stop.set()
+
+        signal.signal(signal.SIGINT, _stop)
+        signal.signal(signal.SIGTERM, _stop)
+        host = os.environ.get("LISTEN_HOST") or "0.0.0.0"
+        port = int(os.environ.get("LISTEN_PORT") or 8080)
+        serve_forever(host, port, stop)
+        return 0
+
+    cfg_path = Path(args.config)
+    if not cfg_path.exists():
+        log.error("Config not found: %s (copy devices.yaml.example)", cfg_path)
+        return 2
+    cfg = load_config(cfg_path)
+    devices, default_creds, options = devices_from_config(cfg)
+    if args.source:
+        options["source"] = args.source.strip().lower()
+        if options["source"] in {"kentik+snmp", "snmp+kentik"}:
+            options["source"] = "both"
+    if args.output_dir:
+        options["output_dir"] = args.output_dir
+    STATE.output_dir = Path(options["output_dir"])
+
+    if args.list_kentik_schema:
+        listing = list_kentik_measurements(options)
+        print(json.dumps(listing, indent=2))
+        log.info("Found %s measurements; CDP/LLDP/system/interface matches: %s", listing["count"], listing["matching_cdp_lldp_system_interfaces"])
+        return 0
+
+    if not devices and options.get("source") in {"snmp", None, ""}:
+        log.error("No devices listed in %s", cfg_path)
+        return 2
+    if options.get("source") in {"kentik", "both"} and (not options.get("kentik_email") or not options.get("kentik_token")):
+        log.error("Kentik source requires KENTIK_EMAIL and KENTIK_TOKEN")
+        return 2
+
+    backend: SnmpBackend | None = None
+    if options.get("source") in {"snmp", "both"} or (options.get("source") == "kentik" and options.get("snmp_fallback") and devices):
+        backend = choose_backend(args.backend)
+
+    if args.once:
+        run_poll(devices, options, default_creds, backend)
+        return 0
+
+    stop = threading.Event()
+
+    def _stop(*_args: Any) -> None:
+        stop.set()
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+    def loop() -> None:
+        # Poll immediately, then every interval
+        while not stop.is_set():
+            try:
+                run_poll(devices, options, default_creds, backend)
+            except Exception:
+                log.exception("Poll failed")
+                STATE.fail("poll failed; see poller logs")
+            stop.wait(max(15, int(options["interval_seconds"])))
+
+    worker = threading.Thread(target=loop, name="poller", daemon=True)
+    worker.start()
+    try:
+        serve_forever(options["host"], int(options["port"]), stop)
+    except socket.error as exc:
+        log.error("HTTP server failed: %s", exc)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

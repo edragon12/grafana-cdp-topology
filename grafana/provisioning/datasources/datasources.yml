@@ -1,0 +1,19 @@
+apiVersion: 1
+
+datasources:
+  - name: Infinity
+    uid: infinity-cdp
+    type: yesoreyeram-infinity-datasource
+    access: proxy
+    isDefault: true
+    editable: true
+    jsonData:
+      # Required only when auth/headers/TLS are set; listed anyway so Grafana
+      # can reach the poller on the compose network and from the host.
+      allowedHosts:
+        - http://poller:8080
+        - http://127.0.0.1:8080
+        - http://localhost:8080
+      customHealthCheckEnabled: true
+      customHealthCheckUrl: http://poller:8080/health
+      auth_method: none

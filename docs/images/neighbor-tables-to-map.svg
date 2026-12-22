@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="720" viewBox="0 0 1240 720" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">How CDP and LLDP neighbor tables become a map</title>
+<desc id="d">Three stages. First, each seed device keeps a neighbor table: core-sw-01 sees dist-sw-01 on Gi1/0/1 and dist-sw-02 on Gi1/0/2, and dist-sw-01 sees core-sw-01 on Gi0/1. Second, the poller merges the two reports of the same cable into one link and adds neighbors that are not in devices.yaml as gray unmanaged nodes. Third, Grafana draws core-sw-01 linked to dist-sw-01, dist-sw-02 and a gray access point ap-floor1-01.</desc>
+<defs>
+  <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#334155"/></marker>
+</defs>
+<rect x="1" y="1" width="1238" height="718" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+<text x="620" y="46" text-anchor="middle" font-size="28" font-weight="bold" fill="#0f172a">From neighbor tables to a map</text>
+
+<!-- Stage 1 -->
+<rect x="24" y="76" width="380" height="560" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2.5"/>
+<text x="214" y="112" text-anchor="middle" font-size="22" font-weight="bold" fill="#1e3a8a">1. What each device reports</text>
+<text x="214" y="138" text-anchor="middle" font-size="16" fill="#1e3a8a">Neighbor tables read over SNMP</text>
+
+<text x="44" y="176" font-size="18" font-weight="bold" fill="#0f172a">core-sw-01 says:</text>
+<g font-size="16" fill="#0f172a">
+  <rect x="44" y="188" width="340" height="30" fill="#dbeafe" stroke="#93c5fd"/><text x="54" y="209" font-weight="bold">My port</text><text x="150" y="209" font-weight="bold">Neighbor</text><text x="290" y="209" font-weight="bold">Its port</text>
+  <rect x="44" y="218" width="340" height="30" fill="#ffffff" stroke="#93c5fd"/><text x="54" y="239">Gi1/0/1</text><text x="150" y="239">dist-sw-01</text><text x="290" y="239">Gi0/1</text>
+  <rect x="44" y="248" width="340" height="30" fill="#ffffff" stroke="#93c5fd"/><text x="54" y="269">Gi1/0/2</text><text x="150" y="269">dist-sw-02</text><text x="290" y="269">Gi0/1</text>
+</g>
+
+<text x="44" y="320" font-size="18" font-weight="bold" fill="#0f172a">dist-sw-01 says:</text>
+<g font-size="16" fill="#0f172a">
+  <rect x="44" y="332" width="340" height="30" fill="#dbeafe" stroke="#93c5fd"/><text x="54" y="353" font-weight="bold">My port</text><text x="150" y="353" font-weight="bold">Neighbor</text><text x="290" y="353" font-weight="bold">Its port</text>
+  <rect x="44" y="362" width="340" height="30" fill="#ffffff" stroke="#93c5fd"/><text x="54" y="383">Gi0/1</text><text x="150" y="383">core-sw-01</text><text x="290" y="383">Gi1/0/1</text>
+  <rect x="44" y="392" width="340" height="30" fill="#ffffff" stroke="#93c5fd"/><text x="54" y="413">Gi0/5</text><text x="150" y="413">ap-floor1-01</text><text x="290" y="413">Port 0</text>
+</g>
+<text x="44" y="460" font-size="16" fill="#334155">ap-floor1-01 is not in devices.yaml,</text>
+<text x="44" y="482" font-size="16" fill="#334155">so it is never polled itself.</text>
+<text x="44" y="530" font-size="16" fill="#334155">Each device also reports whether</text>
+<text x="44" y="552" font-size="16" fill="#334155">its ports are up or down.</text>
+<text x="44" y="600" font-size="16" fill="#334155">The same cable is often reported</text>
+<text x="44" y="622" font-size="16" fill="#334155">by both ends.</text>
+
+<!-- Stage 2 -->
+<rect x="440" y="76" width="360" height="560" rx="12" fill="#ecfdf5" stroke="#047857" stroke-width="2.5"/>
+<text x="620" y="112" text-anchor="middle" font-size="22" font-weight="bold" fill="#065f46">2. What the poller does</text>
+<g font-size="17" fill="#0f172a">
+  <circle cx="470" cy="160" r="15" fill="#047857"/><text x="470" y="166" text-anchor="middle" font-size="16" font-weight="bold" fill="#ffffff">a</text>
+  <text x="496" y="158">Merges A→B and B→A</text>
+  <text x="496" y="182">reports into one link</text>
+
+  <circle cx="470" cy="232" r="15" fill="#047857"/><text x="470" y="238" text-anchor="middle" font-size="16" font-weight="bold" fill="#ffffff">b</text>
+  <text x="496" y="230">Merges CDP and LLDP</text>
+  <text x="496" y="254">sightings of the same link</text>
+
+  <circle cx="470" cy="304" r="15" fill="#047857"/><text x="470" y="310" text-anchor="middle" font-size="16" font-weight="bold" fill="#ffffff">c</text>
+  <text x="496" y="302">Matches neighbor names to</text>
+  <text x="496" y="326">devices in devices.yaml</text>
+
+  <circle cx="470" cy="376" r="15" fill="#047857"/><text x="470" y="382" text-anchor="middle" font-size="16" font-weight="bold" fill="#ffffff">d</text>
+  <text x="496" y="374">Other neighbors become</text>
+  <text x="496" y="398">gray "unmanaged" nodes</text>
+
+  <circle cx="470" cy="448" r="15" fill="#047857"/><text x="470" y="454" text-anchor="middle" font-size="16" font-weight="bold" fill="#ffffff">e</text>
+  <text x="496" y="446">Colors nodes and links:</text>
+  <text x="496" y="470">green up, red down, gray</text>
+</g>
+<rect x="460" y="500" width="320" height="110" rx="8" fill="#0f172a"/>
+<g font-size="15" font-family="DejaVu Sans Mono, monospace" fill="#e2e8f0">
+  <text x="476" y="526">"nodes": [ core-sw-01, ... ]</text>
+  <text x="476" y="552">"edges": [</text>
+  <text x="476" y="576">  core-sw-01 ↔ dist-sw-01,</text>
+  <text x="476" y="598">  ... ]</text>
+</g>
+
+<!-- Stage 3 -->
+<rect x="836" y="76" width="380" height="560" rx="12" fill="#fff7ed" stroke="#c2410c" stroke-width="2.5"/>
+<text x="1026" y="112" text-anchor="middle" font-size="22" font-weight="bold" fill="#9a3412">3. What Grafana draws</text>
+<text x="1026" y="138" text-anchor="middle" font-size="16" fill="#9a3412">Node Graph panel (sketch)</text>
+
+<line x1="1026" y1="250" x2="916" y2="380" stroke="#73BF69" stroke-width="5"/>
+<line x1="1026" y1="250" x2="1136" y2="380" stroke="#73BF69" stroke-width="5"/>
+<line x1="916" y1="380" x2="916" y2="520" stroke="#73BF69" stroke-width="5"/>
+<text x="856" y="300" font-size="15" fill="#334155">Gi1/0/1 ↔ Gi0/1</text>
+<text x="1092" y="300" font-size="15" fill="#334155">Gi1/0/2 ↔ Gi0/1</text>
+<text x="936" y="455" font-size="15" fill="#334155">Gi0/5 ↔ Port 0</text>
+
+<circle cx="1026" cy="250" r="52" fill="#73BF69" stroke="#2f7d32" stroke-width="3"/>
+<text x="1026" y="246" text-anchor="middle" font-size="14" font-weight="bold" fill="#0b1f0b">core-sw-01</text>
+<text x="1026" y="268" text-anchor="middle" font-size="15" fill="#0b1f0b">Up</text>
+
+<circle cx="916" cy="380" r="50" fill="#73BF69" stroke="#2f7d32" stroke-width="3"/>
+<text x="916" y="376" text-anchor="middle" font-size="14" font-weight="bold" fill="#0b1f0b">dist-sw-01</text>
+<text x="916" y="398" text-anchor="middle" font-size="15" fill="#0b1f0b">Up</text>
+
+<circle cx="1136" cy="380" r="50" fill="#73BF69" stroke="#2f7d32" stroke-width="3"/>
+<text x="1136" y="376" text-anchor="middle" font-size="14" font-weight="bold" fill="#0b1f0b">dist-sw-02</text>
+<text x="1136" y="398" text-anchor="middle" font-size="15" fill="#0b1f0b">Up</text>
+
+<circle cx="916" cy="520" r="50" fill="#8E8E8E" stroke="#525252" stroke-width="3"/>
+<text x="916" y="516" text-anchor="middle" font-size="12" font-weight="bold" fill="#ffffff">ap-floor1-01</text>
+<text x="916" y="538" text-anchor="middle" font-size="13" fill="#ffffff">Unmanaged</text>
+
+<g font-size="15" fill="#334155">
+  <text x="990" y="520">Gray = seen as a</text>
+  <text x="990" y="542">neighbor, not polled</text>
+</g>
+
+<!-- arrows between stages -->
+<line x1="406" y1="356" x2="436" y2="356" stroke="#334155" stroke-width="3" marker-end="url(#ah)"/>
+<line x1="802" y1="356" x2="832" y2="356" stroke="#334155" stroke-width="3" marker-end="url(#ah)"/>
+
+<text x="620" y="680" text-anchor="middle" font-size="17" fill="#334155">Example names and ports only. The sketch in step 3 is a simplified drawing, not a Grafana screenshot.</text>
+</svg>

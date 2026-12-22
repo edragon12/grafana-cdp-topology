@@ -1,0 +1,10 @@
+[Unit]
+Description=One-shot CDP/LLDP topology poll (pair with cdp-poller.timer)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/grafana-cdp-topology
+EnvironmentFile=-/opt/grafana-cdp-topology/.env
+ExecStart=/usr/bin/python3 /opt/grafana-cdp-topology/cdp_poller.py --once --config /opt/grafana-cdp-topology/devices.yaml
+# Serve JSON separately, e.g. python -m http.server --directory data 8080

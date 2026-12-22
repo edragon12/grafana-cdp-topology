@@ -1,0 +1,60 @@
+# Run the CDP poller and Grafana on an SE laptop or a small lab VM.
+# The prospect only needs to allow SNMP read (UDP 161) and optional ICMP
+# from this box. Nothing is installed in their Grafana or Kentik tenant.
+
+services:
+  poller:
+    build: .
+    container_name: cdp-poller
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      SNMP_COMMUNITY: ${SNMP_COMMUNITY:-public}
+      SNMP_V3_USER: ${SNMP_V3_USER:-}
+      SNMP_V3_AUTH_KEY: ${SNMP_V3_AUTH_KEY:-}
+      SNMP_V3_PRIV_KEY: ${SNMP_V3_PRIV_KEY:-}
+      POLL_INTERVAL: ${POLL_INTERVAL:-120}
+      # Set SAMPLE_DATA=true to serve bundled example JSON (no SNMP required).
+      SAMPLE_DATA: ${SAMPLE_DATA:-}
+      DEVICES_YAML: /app/devices.yaml
+      OUTPUT_DIR: /data
+    volumes:
+      - ./devices.yaml:/app/devices.yaml:ro
+      - poller-data:/data
+    # If seed devices are on the laptop's LAN and are not reachable from the
+    # compose bridge, uncomment the next line and change the Infinity URL
+    # in grafana/dashboards/cdp-topology.json to http://127.0.0.1:8080/graph.json
+    # network_mode: host
+
+  grafana:
+    # Kentik plugin v3.0 was tested on Grafana 11.6, 12.4, and 13.0.
+    # Infinity 4.1.8 requires Grafana >=11.6.11 (or a later 12.x patch).
+    image: grafana/grafana:12.4.0
+    container_name: cdp-grafana
+    restart: unless-stopped
+    ports:
+      - "${GF_SERVER_HTTP_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # Official runtime install (Grafana 12.4 docs: GF_PLUGINS_PREINSTALL).
+      # GF_INSTALL_PLUGINS is also set for older images / custom Dockerfiles.
+      GF_PLUGINS_PREINSTALL: yesoreyeram-infinity-datasource,kentik-connect-datasource
+      GF_INSTALL_PLUGINS: yesoreyeram-infinity-datasource,kentik-connect-datasource
+      KENTIK_EMAIL: ${KENTIK_EMAIL:-}
+      KENTIK_API_TOKEN: ${KENTIK_API_TOKEN:-}
+      KENTIK_REGION: ${KENTIK_REGION:-US}
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - poller
+
+volumes:
+  poller-data:
+  grafana-data:
