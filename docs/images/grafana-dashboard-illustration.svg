@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">Illustration of the Grafana dashboard layout</title>
+<desc id="d">A simplified drawing of the CDP / LLDP Topology dashboard, not a real screenshot. It shows the Dashboards menu and the CDP Topology folder at the top, an About this dashboard panel, a Layer-2 topology Node Graph panel on the left, a Device status table on the right, and a Links table underneath.</desc>
+<rect x="1" y="1" width="1198" height="758" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+<text x="600" y="42" text-anchor="middle" font-size="26" font-weight="bold" fill="#0f172a">Where to find the map in Grafana</text>
+<rect x="400" y="56" width="400" height="34" rx="17" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+<text x="600" y="79" text-anchor="middle" font-size="17" font-weight="bold" fill="#92400e">ILLUSTRATION - not a real screenshot</text>
+
+<!-- browser frame -->
+<rect x="30" y="108" width="1140" height="600" rx="10" fill="#111217" stroke="#334155" stroke-width="2"/>
+<rect x="30" y="108" width="1140" height="52" rx="10" fill="#181b1f"/>
+<text x="54" y="141" font-size="18" fill="#ccccdc">Dashboards</text>
+<text x="160" y="141" font-size="18" fill="#6e6e7a">/</text>
+<text x="180" y="141" font-size="18" fill="#ccccdc">CDP Topology</text>
+<text x="310" y="141" font-size="18" fill="#6e6e7a">/</text>
+<text x="330" y="141" font-size="18" font-weight="bold" fill="#ffffff">CDP / LLDP Topology</text>
+<rect x="990" y="120" width="156" height="30" rx="4" fill="#22252b" stroke="#3d3d46"/>
+<text x="1068" y="141" text-anchor="middle" font-size="15" fill="#ccccdc">Device: All</text>
+
+<!-- about -->
+<rect x="50" y="176" width="1100" height="70" rx="4" fill="#181b1f" stroke="#2c2f36"/>
+<text x="66" y="202" font-size="16" font-weight="bold" fill="#ccccdc">About this dashboard</text>
+<text x="66" y="228" font-size="15" fill="#9a9aa6">Green = up, red = down, gray = neighbor not in the seed inventory</text>
+
+<!-- node graph -->
+<rect x="50" y="260" width="720" height="290" rx="4" fill="#181b1f" stroke="#2c2f36"/>
+<text x="66" y="286" font-size="16" font-weight="bold" fill="#ccccdc">Layer-2 topology (CDP / LLDP)</text>
+<g stroke="#73BF69" stroke-width="4">
+  <line x1="400" y1="370" x2="250" y2="440"/>
+  <line x1="400" y1="370" x2="560" y2="440"/>
+  <line x1="250" y1="440" x2="250" y2="512"/>
+</g>
+<line x1="560" y1="440" x2="660" y2="512" stroke="#F2495C" stroke-width="4"/>
+<circle cx="400" cy="370" r="40" fill="#73BF69"/><text x="400" y="367" text-anchor="middle" font-size="11" font-weight="bold" fill="#0b1f0b">core-sw-01</text><text x="400" y="385" text-anchor="middle" font-size="13" fill="#0b1f0b">Up</text>
+<circle cx="250" cy="440" r="40" fill="#73BF69"/><text x="250" y="437" text-anchor="middle" font-size="11" font-weight="bold" fill="#0b1f0b">dist-sw-01</text><text x="250" y="455" text-anchor="middle" font-size="13" fill="#0b1f0b">Up</text>
+<circle cx="560" cy="440" r="40" fill="#73BF69"/><text x="560" y="437" text-anchor="middle" font-size="11" font-weight="bold" fill="#0b1f0b">dist-sw-02</text><text x="560" y="455" text-anchor="middle" font-size="13" fill="#0b1f0b">Up</text>
+<circle cx="250" cy="512" r="34" fill="#8E8E8E"/><text x="250" y="509" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#ffffff">ap-floor1-01</text><text x="250" y="525" text-anchor="middle" font-size="9" fill="#ffffff">Unmanaged</text>
+<circle cx="660" cy="512" r="38" fill="#F2495C"/><text x="660" y="509" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#ffffff">access-sw-02</text><text x="660" y="526" text-anchor="middle" font-size="12" fill="#ffffff">Down</text>
+
+<!-- device status -->
+<rect x="786" y="260" width="364" height="290" rx="4" fill="#181b1f" stroke="#2c2f36"/>
+<text x="802" y="286" font-size="16" font-weight="bold" fill="#ccccdc">Device status</text>
+<g font-size="14" fill="#ccccdc">
+  <text x="802" y="318" font-weight="bold">title</text><text x="960" y="318" font-weight="bold">mainstat</text>
+  <line x1="802" y1="328" x2="1134" y2="328" stroke="#3d3d46"/>
+  <text x="802" y="352">core-sw-01</text><text x="960" y="352" fill="#73BF69">Up</text>
+  <text x="802" y="380">dist-sw-01</text><text x="960" y="380" fill="#73BF69">Up</text>
+  <text x="802" y="408">dist-sw-02</text><text x="960" y="408" fill="#73BF69">Up</text>
+  <text x="802" y="436">access-sw-02</text><text x="960" y="436" fill="#F2495C">Down</text>
+  <text x="802" y="464">ap-floor1-01</text><text x="960" y="464" fill="#b0b0b0">Unmanaged</text>
+</g>
+
+<!-- links -->
+<rect x="50" y="564" width="1100" height="124" rx="4" fill="#181b1f" stroke="#2c2f36"/>
+<text x="66" y="590" font-size="16" font-weight="bold" fill="#ccccdc">Links</text>
+<g font-size="14" fill="#ccccdc">
+  <text x="66" y="618" font-weight="bold">source</text><text x="300" y="618" font-weight="bold">target</text><text x="540" y="618" font-weight="bold">mainstat</text><text x="860" y="618" font-weight="bold">secondarystat</text>
+  <text x="66" y="644">core-sw-01</text><text x="300" y="644">dist-sw-01</text><text x="540" y="644">Gi1/0/1 ↔ Gi0/1</text><text x="860" y="644" fill="#73BF69">Up</text>
+  <text x="66" y="670">dist-sw-02</text><text x="300" y="670">access-sw-02</text><text x="540" y="670">Gi0/2 ↔ Gi0/1</text><text x="860" y="670" fill="#F2495C">Down</text>
+</g>
+
+<text x="600" y="738" text-anchor="middle" font-size="16" fill="#334155">Panel names match the bundled dashboard. Node positions and table columns are simplified.</text>
+</svg>

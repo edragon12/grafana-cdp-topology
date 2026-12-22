@@ -1,0 +1,11 @@
+devices.yaml
+.env
+data/
+__pycache__/
+.venv/
+*.pyc
+*.tmp
+.pytest_cache/
+.env.*
+!.env.example
+grafana/provisioning/datasources/kentik.yml

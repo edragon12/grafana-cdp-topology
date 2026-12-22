@@ -1,0 +1,338 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "type": "text",
+      "title": "About this dashboard",
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**CDP / LLDP topology (live links and device status)** \u2014 served by the poller at `http://poller:8080/graph.json` and drawn with Grafana's Node Graph panel via the Infinity data source.\n\nGreen = seed device or link up, red = seed device or link down, gray = neighbor seen in CDP/LLDP but not in the seed inventory.\n\n**Kentik traffic and NMS panels are not pre-built.** The Kentik Connect Datasource query JSON for v3.0 is not published, so those queries have to be added in the UI after you connect the plugin (region, email, API token). Suggested starting points, from documented v3 capabilities: measurement family **Traffic** (bits/s, dimension Device or Interface, Top N 10), and if NMS is in the tenant, **NMS Device Health** / **NMS Interfaces**. You can also import the plugin's bundled dashboards from **Connections > Data sources > Kentik > Dashboards**. Events (syslog, traps) are not available in plugin v3.0."
+      },
+      "transparent": true,
+      "id": 1
+    },
+    {
+      "type": "nodeGraph",
+      "title": "Layer-2 topology (CDP / LLDP)",
+      "description": "Nodes and edges from the poller. Official Node Graph fields: nodes need id (optional title, subtitle, mainstat, secondarystat, color, arc__*, detail__*); edges need id, source, target (optional mainstat, secondarystat, color).",
+      "gridPos": {
+        "h": 18,
+        "w": 16,
+        "x": 0,
+        "y": 5
+      },
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "infinity-cdp"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "infinity-cdp"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "node-graph-nodes",
+          "url": "http://poller:8080/graph.json",
+          "url_options": {
+            "method": "GET",
+            "data": "",
+            "params": [],
+            "headers": []
+          },
+          "root_selector": "nodes",
+          "columns": [],
+          "computed_columns": [],
+          "filters": []
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "infinity-cdp"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "node-graph-edges",
+          "url": "http://poller:8080/graph.json",
+          "url_options": {
+            "method": "GET",
+            "data": "",
+            "params": [],
+            "headers": []
+          },
+          "root_selector": "edges",
+          "columns": [],
+          "computed_columns": [],
+          "filters": []
+        }
+      ],
+      "options": {
+        "nodes": {},
+        "edges": {}
+      },
+      "id": 2
+    },
+    {
+      "type": "table",
+      "title": "Device status",
+      "gridPos": {
+        "h": 18,
+        "w": 8,
+        "x": 16,
+        "y": 5
+      },
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "infinity-cdp"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "infinity-cdp"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://poller:8080/graph.json",
+          "url_options": {
+            "method": "GET",
+            "data": "",
+            "params": [],
+            "headers": []
+          },
+          "root_selector": "nodes",
+          "columns": [],
+          "computed_columns": [],
+          "filters": []
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "color"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "countRows": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "id": 3,
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "subTitle": true,
+              "mainStat": true,
+              "secondaryStat": true
+            },
+            "indexByName": {
+              "title": 0,
+              "mainstat": 1,
+              "subtitle": 2,
+              "secondarystat": 3,
+              "color": 4,
+              "id": 5
+            },
+            "renameByName": {
+              "title": "Device",
+              "mainstat": "Status",
+              "subtitle": "Detail",
+              "secondarystat": "Address"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "Links",
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 23
+      },
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "infinity-cdp"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "infinity-cdp"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://poller:8080/graph.json",
+          "url_options": {
+            "method": "GET",
+            "data": "",
+            "params": [],
+            "headers": []
+          },
+          "root_selector": "edges",
+          "columns": [],
+          "computed_columns": [],
+          "filters": []
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "countRows": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "id": 4,
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "subTitle": true,
+              "mainStat": true,
+              "secondaryStat": true,
+              "thickness": true
+            },
+            "renameByName": {
+              "source": "From",
+              "target": "To",
+              "mainstat": "Ports",
+              "secondarystat": "Status"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "title": "Add Kentik traffic / NMS panels here (UI only)",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 33
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### Kentik plugin side panels \u2014 build these in the query editor\n\nThe exact v3 query model (measurement / metrics / dimensions JSON) is **not published**, so this kit does not ship guessed panel JSON that might break on import.\n\nAfter **Save & test** on the Kentik data source:\n\n1. Edit this dashboard, add a Time series or Table panel, and pick **Kentik**.\n2. In the v3 query editor, choose a measurement family (**Traffic**, **NMS**, or **NMS Interfaces**), one metric, one or more dimensions, and a Top N limit.\n3. Suggested first panels: **bits/s by Device**, **bits/s by Interface**, and (if NMS is licensed) CPU / memory / interface counters from **Kentik: NMS Device Health**.\n4. A `$device` variable is provided from the poller's node list so you can filter Kentik queries once you confirm the plugin accepts Grafana variables in the filter builder (documented for v2; v3 says template variables can drive filter values \u2014 confirm in the editor).\n5. Or import the bundled dashboards from the Kentik data source **Dashboards** tab (Overview, Top Talkers, Traffic Detail, Sites & Devices, Global Traffic Map, Geo Flow & Interface Health, NMS Device Health).\n\nKB article *Grafana* (updated 2026-06-09) still describes the plugin as flow-focused. The Grafana catalog listing for **v3.0.1** and the v3.0 product update state that **NMS / SNMP metrics** are supported. Events (syslog, SNMP traps) are **not** available in v3.0."
+      },
+      "id": 5
+    }
+  ],
+  "preload": false,
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": [
+    "cdp",
+    "lldp",
+    "topology",
+    "kentik"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "device",
+        "label": "Device",
+        "type": "query",
+        "datasource": {
+          "type": "yesoreyeram-infinity-datasource",
+          "uid": "infinity-cdp"
+        },
+        "includeAll": true,
+        "multi": true,
+        "refresh": 2,
+        "sort": 1,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "query": {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "infinity-cdp"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://poller:8080/graph.json",
+          "url_options": {
+            "method": "GET",
+            "data": "",
+            "params": [],
+            "headers": []
+          },
+          "root_selector": "nodes",
+          "columns": [],
+          "computed_columns": [],
+          "filters": []
+        },
+        "definition": "Infinity nodes.title",
+        "regex": "/\"title\"\\s*:\\s*\"([^\"]+)\"/"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "CDP / LLDP Topology",
+  "uid": "cdp-l2-topology",
+  "version": 1,
+  "description": "Live Layer-2 topology from a CDP/LLDP poller (Infinity + Node Graph). Kentik flow/NMS side panels are added in the UI after the plugin is connected."
+}

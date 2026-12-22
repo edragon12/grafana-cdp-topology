@@ -1,0 +1,4 @@
+PyYAML>=6.0
+# Optional: used only if the net-snmp CLI (snmpwalk/snmpget) is not installed.
+# The Docker image ships net-snmp and does not require this.
+# pysnmp>=6.0.0

@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="800" viewBox="0 0 1240 800" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">Example topology and a head-end outage</title>
+<desc id="d">Left: a healthy example network. core-sw-01, the head-end, connects to dist-sw-01 and dist-sw-02. dist-sw-01 connects to access-sw-01, which connects to access point ap-floor1-01. Label sync gives core tier core, the distribution switches tier dist, and the access switch and access point tier access. Right: when core-sw-01 goes down it turns red, and every device below it shares headend:core-sw-01, so the companion ServiceNow repo can group their alerts under the core alert.</desc>
+<rect x="1" y="1" width="1238" height="798" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+<text x="620" y="46" text-anchor="middle" font-size="28" font-weight="bold" fill="#0f172a">Example topology: tiers and a head-end outage</text>
+
+<!-- LEFT panel -->
+<rect x="24" y="72" width="584" height="640" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="2"/>
+<text x="316" y="108" text-anchor="middle" font-size="22" font-weight="bold" fill="#0f172a">Normal: everything is up</text>
+
+<g stroke="#73BF69" stroke-width="5">
+  <line x1="316" y1="210" x2="186" y2="340"/>
+  <line x1="316" y1="210" x2="446" y2="340"/>
+  <line x1="186" y1="340" x2="186" y2="480"/>
+  <line x1="186" y1="480" x2="186" y2="610"/>
+</g>
+
+<circle cx="316" cy="210" r="56" fill="#73BF69" stroke="#2f7d32" stroke-width="3"/>
+<text x="316" y="206" text-anchor="middle" font-size="14" font-weight="bold" fill="#0b1f0b">core-sw-01</text>
+<text x="316" y="228" text-anchor="middle" font-size="15" fill="#0b1f0b">Up</text>
+<text x="384" y="196" font-size="16" font-weight="bold" fill="#0f172a">Head-end</text>
+<text x="384" y="218" font-size="15" fill="#334155">tier:core (hop 0)</text>
+<text x="384" y="240" font-size="15" fill="#334155">headend:core-sw-01</text>
+
+<circle cx="186" cy="340" r="52" fill="#73BF69" stroke="#2f7d32" stroke-width="3"/>
+<text x="186" y="336" text-anchor="middle" font-size="14" font-weight="bold" fill="#0b1f0b">dist-sw-01</text>
+<text x="186" y="358" text-anchor="middle" font-size="15" fill="#0b1f0b">Up</text>
+<text x="36" y="330" font-size="15" fill="#334155">tier:dist</text>
+<text x="36" y="352" font-size="15" fill="#334155">(hop 1)</text>
+
+<circle cx="446" cy="340" r="52" fill="#73BF69" stroke="#2f7d32" stroke-width="3"/>
+<text x="446" y="336" text-anchor="middle" font-size="14" font-weight="bold" fill="#0b1f0b">dist-sw-02</text>
+<text x="446" y="358" text-anchor="middle" font-size="15" fill="#0b1f0b">Up</text>
+<text x="510" y="330" font-size="15" fill="#334155">tier:dist</text>
+<text x="510" y="352" font-size="15" fill="#334155">(hop 1)</text>
+<text x="446" y="420" text-anchor="middle" font-size="15" fill="#334155">parent:core-sw-01</text>
+
+<circle cx="186" cy="480" r="52" fill="#73BF69" stroke="#2f7d32" stroke-width="3"/>
+<text x="186" y="476" text-anchor="middle" font-size="12" font-weight="bold" fill="#0b1f0b">access-sw-01</text>
+<text x="186" y="498" text-anchor="middle" font-size="15" fill="#0b1f0b">Up</text>
+<text x="258" y="476" font-size="15" fill="#334155">tier:access (hop 2)</text>
+<text x="258" y="498" font-size="15" fill="#334155">parent:dist-sw-01</text>
+
+<circle cx="186" cy="610" r="52" fill="#8E8E8E" stroke="#525252" stroke-width="3"/>
+<text x="186" y="606" text-anchor="middle" font-size="12" font-weight="bold" fill="#ffffff">ap-floor1-01</text>
+<text x="186" y="628" text-anchor="middle" font-size="12" fill="#ffffff">Unmanaged</text>
+<text x="258" y="606" font-size="15" fill="#334155">tier:access (hop 3)</text>
+<text x="258" y="628" font-size="15" fill="#334155">parent:access-sw-01</text>
+
+<text x="36" y="372" font-size="15" fill="#334155">parent:</text>
+<text x="36" y="394" font-size="15" fill="#334155">core-sw-01</text>
+
+<!-- RIGHT panel -->
+<rect x="632" y="72" width="584" height="640" rx="12" fill="#fef2f2" stroke="#fca5a5" stroke-width="2"/>
+<text x="924" y="108" text-anchor="middle" font-size="22" font-weight="bold" fill="#7f1d1d">Head-end outage: core-sw-01 is down</text>
+
+<g stroke="#94a3b8" stroke-width="5" stroke-dasharray="10 7">
+  <line x1="924" y1="210" x2="794" y2="340"/>
+  <line x1="924" y1="210" x2="1054" y2="340"/>
+  <line x1="794" y1="340" x2="794" y2="480"/>
+  <line x1="794" y1="480" x2="794" y2="610"/>
+</g>
+
+<circle cx="924" cy="210" r="56" fill="#F2495C" stroke="#9f1239" stroke-width="3"/>
+<text x="924" y="206" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">core-sw-01</text>
+<text x="924" y="228" text-anchor="middle" font-size="15" fill="#ffffff">Down</text>
+<text x="992" y="206" font-size="16" font-weight="bold" fill="#7f1d1d">Head-end down</text>
+<text x="992" y="228" font-size="15" fill="#7f1d1d">tier:core</text>
+
+<circle cx="794" cy="340" r="52" fill="#e2e8f0" stroke="#64748b" stroke-width="3"/>
+<text x="794" y="336" text-anchor="middle" font-size="14" font-weight="bold" fill="#0f172a">dist-sw-01</text>
+<text x="794" y="358" text-anchor="middle" font-size="12" fill="#334155">may be cut off</text>
+
+<circle cx="1054" cy="340" r="52" fill="#e2e8f0" stroke="#64748b" stroke-width="3"/>
+<text x="1054" y="336" text-anchor="middle" font-size="14" font-weight="bold" fill="#0f172a">dist-sw-02</text>
+<text x="1054" y="358" text-anchor="middle" font-size="12" fill="#334155">may be cut off</text>
+
+<circle cx="794" cy="480" r="52" fill="#e2e8f0" stroke="#64748b" stroke-width="3"/>
+<text x="794" y="476" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">access-sw-01</text>
+<text x="794" y="498" text-anchor="middle" font-size="12" fill="#334155">may be cut off</text>
+
+<circle cx="794" cy="610" r="52" fill="#e2e8f0" stroke="#64748b" stroke-width="3"/>
+<text x="794" y="606" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">ap-floor1-01</text>
+<text x="794" y="628" text-anchor="middle" font-size="12" fill="#334155">may be cut off</text>
+
+<g font-size="16" fill="#0f172a">
+  <rect x="880" y="420" width="316" height="236" rx="10" fill="#ffffff" stroke="#fca5a5" stroke-width="2"/>
+  <text x="898" y="450" font-weight="bold">If the core fails, devices</text>
+  <text x="898" y="474" font-weight="bold">below it can alarm too.</text>
+  <text x="898" y="510">All five share the label</text>
+  <text x="898" y="534" font-weight="bold" fill="#5b21b6">headend:core-sw-01</text>
+  <text x="898" y="570">The companion ServiceNow</text>
+  <text x="898" y="594">repo uses it to group those</text>
+  <text x="898" y="618">alerts under the core alert.</text>
+</g>
+
+<text x="620" y="745" text-anchor="middle" font-size="16" fill="#334155">Illustration with example names. Dashed gray links mean "path through the failed head-end", not a link state the poller reports.</text>
+<text x="620" y="772" text-anchor="middle" font-size="16" fill="#334155">Gray on the left is an unmanaged neighbor. On the right, light gray means "affected or unknown", not a poller color.</text>
+</svg>

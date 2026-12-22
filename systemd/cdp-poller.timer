@@ -1,0 +1,16 @@
+# Optional alternative to the long-running service: poll once per interval.
+# Only use this if you run: cdp_poller.py --once  (no HTTP server in this unit).
+# The bundled service already polls on a loop and serves HTTP, so a timer is
+# not required for the default Docker or systemd service path.
+
+[Unit]
+Description=Run a one-shot CDP topology poll
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=2min
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

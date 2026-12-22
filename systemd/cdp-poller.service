@@ -1,0 +1,18 @@
+[Unit]
+Description=CDP/LLDP topology poller for Grafana Node Graph
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/grafana-cdp-topology
+EnvironmentFile=-/opt/grafana-cdp-topology/.env
+ExecStart=/usr/bin/python3 /opt/grafana-cdp-topology/cdp_poller.py --config /opt/grafana-cdp-topology/devices.yaml
+Restart=on-failure
+RestartSec=5
+# Read-only SNMP and a local HTTP port; no privileged operations required.
+User=cdp-poller
+Group=cdp-poller
+
+[Install]
+WantedBy=multi-user.target

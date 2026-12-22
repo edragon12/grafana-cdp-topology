@@ -1,0 +1,59 @@
+# Seed devices to walk. Copy to devices.yaml and fill in real hosts.
+# Neighbors that are not listed here still appear on the map as gray "unmanaged" nodes.
+#
+# Credentials: prefer environment variables (SNMP_COMMUNITY, or the ${VAR} placeholders
+# below). Do not commit a populated devices.yaml to git or share it with a prospect.
+
+defaults:
+  snmp:
+    version: 2c
+    community: ${SNMP_COMMUNITY}
+    timeout: 3
+    retries: 1
+  poll:
+    interval_seconds: 120          # 1–5 minutes is typical
+    # source: snmp                 # snmp (default) | kentik | both
+    walk_lldp: true                # also walk LLDP-MIB for non-Cisco neighbors
+    probe_unmanaged: false         # if true, SNMP GET sysName on neighbor IPs
+    probe_ping: false              # if true, ICMP ping neighbor IPs (informational only)
+  listen:
+    host: 0.0.0.0
+    port: 8080
+    output_dir: /data
+
+  # Optional: pull status (and, if you export the queries, LLDP/CDP neighbors)
+  # from Kentik instead of or in addition to SNMP. SNMP remains the default.
+  # kentik:
+  #   source: both              # snmp | kentik | both
+  #   region: US                # US | EU | Custom (Custom needs query_url)
+  #   email: ${KENTIK_EMAIL}
+  #   token: ${KENTIK_TOKEN}
+  #   # Leave query_url empty to use the documented Query Data URL for the region.
+  #   # If Show API Call prints a different URL (including /api/next/v5/query/topXdata),
+  #   # paste that URL here or in KENTIK_QUERY_URL.
+  #   query_url: ${KENTIK_QUERY_URL}
+  #   snmp_fallback: true       # if Kentik returns no neighbor rows, walk CDP/LLDP via SNMP
+  #   queries:
+  #     system: kentik-queries/system.json
+  #     interfaces: kentik-queries/interfaces.json
+  #     lldp: kentik-queries/lldp-neighbors.json
+  #     cdp: kentik-queries/cdp-neighbors.json   # only if the measurement exists in your tenant
+
+devices:
+  - name: edge-fw-01
+    host: 192.0.2.1
+  - name: core-sw-01
+    host: 192.0.2.10
+  - name: access-sw-01
+    host: 192.0.2.11
+  # SNMPv3 example (keys from the environment, not hardcoded):
+  # - name: core-sw-02
+  #   host: 192.0.2.13
+  #   snmp:
+  #     version: 3
+  #     user: ${SNMP_V3_USER}
+  #     level: authPriv
+  #     auth_protocol: SHA
+  #     auth_key: ${SNMP_V3_AUTH_KEY}
+  #     priv_protocol: AES
+  #     priv_key: ${SNMP_V3_PRIV_KEY}

@@ -1,0 +1,4 @@
+{
+  "_comment": "Placeholder. Replace this file's contents with the JSON from Metrics Explorer → Actions → Show API Call → JSON Input. The poller will ignore this placeholder (empty queries). See kentik-queries/README.md.",
+  "queries": []
+}
