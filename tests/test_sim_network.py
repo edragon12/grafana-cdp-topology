@@ -204,6 +204,8 @@ class LiveSimEndToEndTests(unittest.TestCase):
         self.assertTrue(all(e["secondarystat"] == "Up" for e in payload2["edges"]))
 
     def test_whole_site_outage_and_restore(self) -> None:
+        # Discover the healthy tree first so last-known Site B edges can be retained.
+        poller.run_poll(self.seed_devices, self.options, self.seed_devices[0].creds, self.backend)
         self.server.set_state("site-b", False)
         payload = poller.run_poll(self.seed_devices, self.options, self.seed_devices[0].creds, self.backend)
         nodes = {n["id"]: n for n in payload["nodes"]}
@@ -226,14 +228,21 @@ class LiveSimEndToEndTests(unittest.TestCase):
         ]
         self.assertEqual(len(wan_edges), 2)
         self.assertTrue(all(e["secondarystat"] == "Down" and e["color"] == poller.COLOR_DOWN for e in wan_edges))
-        # Site A's 19 internal edges remain Up/green; Site B's 18 internal edges are not reported while all Site B devices are unreachable
-        self.assertEqual(len(payload["edges"]), 21)
+        # Last-known Site B internal edges stay on the map and render Down/red
+        site_b_edges = [
+            e for e in payload["edges"]
+            if e["source"].startswith("site-b-") and e["target"].startswith("site-b-")
+        ]
+        self.assertEqual(len(site_b_edges), 18)
+        self.assertTrue(all(e["secondarystat"] == "Down" and e["color"] == poller.COLOR_DOWN for e in site_b_edges))
+        self.assertEqual(len(payload["edges"]), 39)
 
         # Restore
         self.server.set_state("site-b", True)
         payload2 = poller.run_poll(self.seed_devices, self.options, self.seed_devices[0].creds, self.backend)
         self.assertEqual(len(payload2["edges"]), 39)
         self.assertTrue(all(n["mainstat"] == "Up" for n in payload2["nodes"]))
+        self.assertTrue(all(e["secondarystat"] == "Up" for e in payload2["edges"]))
 
 
 if __name__ == "__main__":

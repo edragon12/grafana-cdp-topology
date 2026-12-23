@@ -26,7 +26,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterable
@@ -165,6 +165,8 @@ class Neighbor:
     # LLDP only: lldpRemChassisId / lldpRemPortId as read (text, hex dump, or raw octets)
     remote_chassis_id: Any = ""
     remote_port_id: Any = ""
+    # True when this sighting was restored from the last-known topology cache
+    cached: bool = False
 
 
 @dataclass
@@ -1221,6 +1223,325 @@ def reconcile_all(snapshots: list[DeviceSnapshot]) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Last-known topology cache (survive outages and poller restarts)
+# ---------------------------------------------------------------------------
+
+CACHE_FILENAME = "topology_cache.json"
+CACHE_VERSION = 1
+
+
+def _cache_ttl_seconds(configured: Any = None) -> float:
+    raw = configured if configured is not None else os.environ.get("TOPOLOGY_CACHE_TTL")
+    if raw is None or raw == "":
+        return 0.0
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def neighbor_cache_key(neigh: Neighbor) -> tuple[str, str, str, str]:
+    return (
+        neigh.protocol,
+        normalize_device_id(neigh.remote_id),
+        port_match_key(neigh.local_port),
+        port_match_key(neigh.remote_port),
+    )
+
+
+def _json_safe_value(value: Any) -> Any:
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).hex()
+    if isinstance(value, (list, tuple)) and value and all(isinstance(x, int) for x in value):
+        try:
+            return bytes(value).hex()
+        except ValueError:
+            return list(value)
+    return value
+
+
+def neighbor_to_dict(neigh: Neighbor) -> dict[str, Any]:
+    return {
+        "protocol": neigh.protocol,
+        "local_ifindex": neigh.local_ifindex,
+        "local_port": neigh.local_port,
+        "remote_id": neigh.remote_id,
+        "remote_port": neigh.remote_port,
+        "remote_address": neigh.remote_address,
+        "remote_platform": neigh.remote_platform,
+        "remote_chassis_id": _json_safe_value(neigh.remote_chassis_id),
+        "remote_port_id": _json_safe_value(neigh.remote_port_id),
+    }
+
+
+def neighbor_from_dict(data: dict[str, Any]) -> Neighbor:
+    ifindex = data.get("local_ifindex")
+    try:
+        ifindex_i = int(ifindex) if ifindex is not None and ifindex != "" else None
+    except (TypeError, ValueError):
+        ifindex_i = None
+    return Neighbor(
+        protocol=str(data.get("protocol") or "CDP"),
+        local_ifindex=ifindex_i,
+        local_port=str(data.get("local_port") or ""),
+        remote_id=str(data.get("remote_id") or ""),
+        remote_port=str(data.get("remote_port") or ""),
+        remote_address=str(data.get("remote_address") or ""),
+        remote_platform=str(data.get("remote_platform") or ""),
+        remote_chassis_id=data.get("remote_chassis_id") or "",
+        remote_port_id=data.get("remote_port_id") or "",
+        cached=True,
+    )
+
+
+def _int_keyed(mapping: Any) -> dict[int, Any]:
+    out: dict[int, Any] = {}
+    if not isinstance(mapping, dict):
+        return out
+    for key, val in mapping.items():
+        try:
+            out[int(key)] = val
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def clone_snapshot(snap: DeviceSnapshot) -> DeviceSnapshot:
+    return DeviceSnapshot(
+        seed_name=snap.seed_name,
+        host=snap.host,
+        reachable=snap.reachable,
+        sys_name=snap.sys_name,
+        sys_descr=snap.sys_descr,
+        cdp_device_id=snap.cdp_device_id,
+        interfaces=dict(snap.interfaces),
+        oper_status=dict(snap.oper_status),
+        admin_status=dict(snap.admin_status),
+        neighbors=[replace(n) for n in snap.neighbors],
+        error=snap.error,
+    )
+
+
+def snapshot_to_cache_entry(snap: DeviceSnapshot, last_seen: float) -> dict[str, Any]:
+    return {
+        "seed_name": snap.seed_name,
+        "host": snap.host,
+        "sys_name": snap.sys_name,
+        "sys_descr": snap.sys_descr,
+        "cdp_device_id": snap.cdp_device_id,
+        "interfaces": {str(k): v for k, v in snap.interfaces.items()},
+        "oper_status": {str(k): v for k, v in snap.oper_status.items()},
+        "admin_status": {str(k): v for k, v in snap.admin_status.items()},
+        "neighbors": [neighbor_to_dict(n) for n in snap.neighbors],
+        "last_seen": last_seen,
+    }
+
+
+def cache_entry_aliases(entry: dict[str, Any]) -> set[str]:
+    aliases = {
+        normalize_device_id(str(entry.get("seed_name") or "")),
+        normalize_device_id(str(entry.get("sys_name") or "")),
+        normalize_device_id(str(entry.get("cdp_device_id") or "")),
+        normalize_device_id(str(entry.get("host") or "")),
+    }
+    return {a for a in aliases if a}
+
+
+def local_neighbor_port_down(snap: DeviceSnapshot, neigh: Neighbor) -> bool:
+    """True when the live snapshot shows the local port facing this neighbour as not up."""
+    if neigh.local_ifindex is not None and neigh.local_ifindex in snap.oper_status:
+        return not is_oper_up(snap.oper_status[neigh.local_ifindex])
+    want = port_match_key(neigh.local_port)
+    if not want:
+        return False
+    for idx, name in snap.interfaces.items():
+        if port_match_key(name) == want:
+            oper = snap.oper_status.get(idx)
+            if oper is not None:
+                return not is_oper_up(oper)
+    return False
+
+
+class TopologyCache:
+    """Last-known per-seed SNMP/CDP/LLDP snapshot, persisted under OUTPUT_DIR."""
+
+    def __init__(self) -> None:
+        self.devices: dict[str, dict[str, Any]] = {}
+        self.updated: str = ""
+
+    def clear(self) -> None:
+        self.devices = {}
+        self.updated = ""
+
+    def get(self, seed_name: str, host: str = "") -> dict[str, Any] | None:
+        if seed_name and seed_name in self.devices:
+            return self.devices[seed_name]
+        if host:
+            for entry in self.devices.values():
+                if str(entry.get("host") or "") == host:
+                    return entry
+        return None
+
+    def prune(self, active_seeds: Iterable[str], ttl_seconds: float = 0, now: float | None = None) -> None:
+        active = {str(name) for name in active_seeds if name}
+        now = time.time() if now is None else now
+        kept: dict[str, dict[str, Any]] = {}
+        for key, entry in self.devices.items():
+            seed = str(entry.get("seed_name") or key)
+            if seed not in active and key not in active:
+                continue
+            if ttl_seconds and ttl_seconds > 0:
+                try:
+                    last_seen = float(entry.get("last_seen") or 0)
+                except (TypeError, ValueError):
+                    last_seen = 0
+                if last_seen and (now - last_seen) > ttl_seconds:
+                    continue
+            kept[key] = entry
+        self.devices = kept
+
+    def update_from_snapshots(self, snapshots: list[DeviceSnapshot], now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        for snap in snapshots:
+            key = snap.seed_name or snap.host
+            if not key:
+                continue
+            if snap.reachable:
+                stored = clone_snapshot(snap)
+                for neigh in stored.neighbors:
+                    neigh.cached = False
+                self.devices[key] = snapshot_to_cache_entry(stored, now)
+        self.updated = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"version": CACHE_VERSION, "updated": self.updated, "devices": self.devices}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "TopologyCache":
+        cache = cls()
+        if not isinstance(data, dict):
+            return cache
+        devices = data.get("devices")
+        if isinstance(devices, dict):
+            cache.devices = {str(k): v for k, v in devices.items() if isinstance(v, dict)}
+        cache.updated = str(data.get("updated") or "")
+        return cache
+
+    def save(self, output_dir: Path) -> Path:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        path = output_dir / CACHE_FILENAME
+        _atomic_write(path, self.to_dict())
+        return path
+
+    @classmethod
+    def load(cls, output_dir: Path) -> "TopologyCache":
+        path = Path(output_dir) / CACHE_FILENAME
+        if not path.is_file():
+            return cls()
+        try:
+            return cls.from_dict(json.loads(path.read_text()))
+        except Exception as exc:
+            log.warning("Could not read topology cache %s: %s", path, exc)
+            return cls()
+
+
+def apply_topology_cache(
+    snapshots: list[DeviceSnapshot],
+    cache: TopologyCache,
+    ttl_seconds: float = 0,
+    now: float | None = None,
+) -> list[DeviceSnapshot]:
+    """Fill unreachable devices and dropped down-neighbours from the last-known cache.
+
+    Live CDP/LLDP tables win when both ends are reachable. Cached neighbours are
+    kept when the local device is unreachable, the remote seed is unreachable, or
+    the local port facing that neighbour is down.
+    """
+    now = time.time() if now is None else now
+    merged = [clone_snapshot(s) for s in snapshots]
+
+    down_aliases: set[str] = set()
+    for snap in merged:
+        if snap.reachable:
+            continue
+        down_aliases |= _aliases_for(snap)
+        entry = cache.get(snap.seed_name, snap.host)
+        if entry:
+            down_aliases |= cache_entry_aliases(entry)
+
+    def remote_is_down(remote_id: str) -> bool:
+        key = normalize_device_id(remote_id)
+        return bool(key) and key in down_aliases
+
+    def entry_usable(entry: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not entry:
+            return None
+        if ttl_seconds and ttl_seconds > 0:
+            try:
+                last_seen = float(entry.get("last_seen") or 0)
+            except (TypeError, ValueError):
+                last_seen = 0
+            if last_seen and (now - last_seen) > ttl_seconds:
+                return None
+        return entry
+
+    for snap in merged:
+        entry = entry_usable(cache.get(snap.seed_name, snap.host))
+        if not entry:
+            continue
+        cached_neighbors = [neighbor_from_dict(n) for n in (entry.get("neighbors") or []) if isinstance(n, dict)]
+        if not snap.reachable:
+            snap.sys_name = snap.sys_name or str(entry.get("sys_name") or "")
+            snap.sys_descr = snap.sys_descr or str(entry.get("sys_descr") or "")
+            snap.cdp_device_id = snap.cdp_device_id or str(entry.get("cdp_device_id") or "")
+            if not snap.interfaces:
+                snap.interfaces = {k: str(v) for k, v in _int_keyed(entry.get("interfaces")).items()}
+            if not snap.oper_status:
+                snap.oper_status = {k: int(v) for k, v in _int_keyed(entry.get("oper_status")).items() if str(v).isdigit() or isinstance(v, int)}
+            if not snap.admin_status:
+                snap.admin_status = {k: int(v) for k, v in _int_keyed(entry.get("admin_status")).items() if str(v).isdigit() or isinstance(v, int)}
+            if not snap.neighbors:
+                snap.neighbors = cached_neighbors
+            else:
+                have = {neighbor_cache_key(n) for n in snap.neighbors}
+                for neigh in cached_neighbors:
+                    if neighbor_cache_key(neigh) not in have:
+                        snap.neighbors.append(neigh)
+            continue
+
+        live_keys = {neighbor_cache_key(n) for n in snap.neighbors}
+        for neigh in cached_neighbors:
+            if neighbor_cache_key(neigh) in live_keys:
+                continue
+            if remote_is_down(neigh.remote_id) or local_neighbor_port_down(snap, neigh):
+                snap.neighbors.append(neigh)
+                live_keys.add(neighbor_cache_key(neigh))
+    return merged
+
+
+def cache_path(output_dir: Path | str) -> Path:
+    return Path(output_dir) / CACHE_FILENAME
+
+
+def clear_topology_cache(output_dir: Path | str) -> None:
+    path = cache_path(output_dir)
+    try:
+        path.unlink(missing_ok=True)
+    except TypeError:  # pragma: no cover - Python < 3.8
+        if path.exists():
+            path.unlink()
+    except OSError as exc:
+        log.warning("Could not clear topology cache %s: %s", path, exc)
+
+
+# ---------------------------------------------------------------------------
 # Tier / role inference for layout (Layered Core -> Dist -> Access -> AP)
 # ---------------------------------------------------------------------------
 
@@ -1412,16 +1733,19 @@ def build_topology(
             existing = edges_acc.get(key)
             protocols = {neigh.protocol}
             opers = [local_oper] if local_oper is not None else []
+            cached_only = bool(neigh.cached)
             if existing:
                 protocols |= set(existing["_protocols"])
                 opers = existing["_opers"] + opers
                 label_a = prefer_port_label(existing["local_port"], label_a)
                 label_b = prefer_port_label(existing["remote_port"], label_b)
+                cached_only = bool(existing.get("_cached")) and cached_only
             up = all(is_oper_up(o) for o in opers) if opers else True
             main = f"{label_a} ↔ {label_b}"
             edges_acc[key] = {
                 "_protocols": sorted(protocols),
                 "_opers": opers,
+                "_cached": cached_only,
                 "src": key[0],
                 "dst": key[2],
                 "local_port": label_a,
@@ -1436,11 +1760,16 @@ def build_topology(
             return int(node["_tier"])
         return infer_tier(nid)[0]
 
+    unreachable_ids = {nid for nid, snap in snap_by_node.items() if not snap.reachable}
+
     edges: list[dict[str, Any]] = []
     for key, rec in edges_acc.items():
         eid = f"{key[0]}|{normalize_port(key[1])}|{key[2]}|{normalize_port(key[3])}"
-        status = "Up" if rec["up"] else "Down"
         src, dst = rec["src"], rec["dst"]
+        endpoint_down = src in unreachable_ids or dst in unreachable_ids
+        cached = bool(rec.get("_cached"))
+        up = bool(rec["up"]) and not endpoint_down and not cached
+        status = "Up" if up else "Down"
         port_src, port_dst = rec["local_port"], rec["remote_port"]
         # Orient upstream -> downstream (core -> dist -> access -> AP) so the
         # Grafana Layered layout puts tiers in left-to-right columns. Same-tier
@@ -1448,18 +1777,19 @@ def build_topology(
         if (tier_of(dst), dst.lower()) < (tier_of(src), src.lower()):
             src, dst = dst, src
             port_src, port_dst = port_dst, port_src
+        details = {"protocol": ",".join(rec["_protocols"])}
+        if cached:
+            details["cached"] = "true"
         edge = make_edge(
             eid,
             source=src,
             target=dst,
             mainstat=f"{port_src} ↔ {port_dst}",
             secondarystat=status,
-            color=COLOR_UP if rec["up"] else COLOR_DOWN,
-            details={
-                "protocol": ",".join(rec["_protocols"]),
-            },
+            color=COLOR_UP if up else COLOR_DOWN,
+            details=details,
         )
-        edge["highlighted"] = not rec["up"]
+        edge["highlighted"] = not up
         edges.append(edge)
     edges.sort(key=lambda e: (tier_of(e["source"]), e["source"].lower(), e["target"].lower(), e["id"]))
 
@@ -2076,6 +2406,9 @@ def devices_from_config(
         "kentik_field_map": kentik.get("field_map") or {},
         "snmp_fallback": bool(kentik.get("snmp_fallback", True)),
         "poll_concurrency": int(poll.get("concurrency") or os.environ.get("POLL_CONCURRENCY") or 8),
+        "cache_enabled": bool(poll.get("cache_enabled", True)) and not env_flag("TOPOLOGY_CACHE_DISABLE", False),
+        "cache_ttl_seconds": _cache_ttl_seconds(poll.get("cache_ttl_seconds")),
+        "cache_clear": env_flag("TOPOLOGY_CACHE_CLEAR", False),
     }
     return devices, default_creds, options
 
@@ -2236,6 +2569,23 @@ def run_poll(
         snapshots = merge_snapshots(kentik_snaps, snmp_snaps)
     else:
         snapshots = kentik_snaps or snmp_snaps
+
+    output_dir = Path(options.get("output_dir") or STATE.output_dir)
+    STATE.output_dir = output_dir
+    cache_enabled = bool(options.get("cache_enabled", True))
+    cache_ttl = float(options.get("cache_ttl_seconds") or 0)
+    cache = TopologyCache()
+    cached_edges = 0
+    if cache_enabled:
+        if options.get("cache_clear"):
+            clear_topology_cache(output_dir)
+            options["cache_clear"] = False
+        cache = TopologyCache.load(output_dir)
+        active = [d.name for d in devices] + [s.seed_name for s in snapshots]
+        cache.prune(active, ttl_seconds=cache_ttl)
+        snapshots = apply_topology_cache(snapshots, cache, ttl_seconds=cache_ttl)
+        cached_edges = sum(1 for s in snapshots for n in s.neighbors if n.cached)
+
     nodes, edges, meta = build_topology(
         snapshots,
         probe_unmanaged=options.get("probe_unmanaged", False),
@@ -2247,6 +2597,18 @@ def run_poll(
     meta["source"] = source
     meta["backend"] = (backend.name if backend is not None else "kentik")
     meta.update(kentik_meta)
+    if cache_enabled:
+        cache.update_from_snapshots(snapshots)
+        cache.prune(
+            [d.name for d in devices] + [s.seed_name for s in snapshots],
+            ttl_seconds=cache_ttl,
+        )
+        try:
+            cache.save(output_dir)
+        except OSError as exc:
+            log.warning("Could not write topology cache: %s", exc)
+        meta["cached_neighbors"] = cached_edges
+        meta["cache_devices"] = len(cache.devices)
     payload = graph_payload(nodes, edges, meta)
     STATE.update(payload)
     log.info(
@@ -2290,6 +2652,11 @@ def main(argv: list[str] | None = None) -> int:
         help="GET /nms/v202505/metrics_schema and print measurement names (catalog only)",
     )
     parser.add_argument("--log-level", default=os.environ.get("LOG_LEVEL", "INFO"))
+    parser.add_argument(
+        "--clear-cache",
+        action="store_true",
+        help="Delete the last-known topology cache in OUTPUT_DIR before polling",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -2340,6 +2707,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.output_dir:
         options["output_dir"] = args.output_dir
     STATE.output_dir = Path(options["output_dir"])
+    if args.clear_cache or options.get("cache_clear"):
+        clear_topology_cache(STATE.output_dir)
+        options["cache_clear"] = False
+        log.info("Cleared topology cache in %s", STATE.output_dir)
 
     if args.list_kentik_schema:
         listing = list_kentik_measurements(options)

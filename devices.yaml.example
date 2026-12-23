@@ -16,6 +16,8 @@ defaults:
     walk_lldp: true                # also walk LLDP-MIB for non-Cisco neighbors
     probe_unmanaged: false         # if true, SNMP GET sysName on neighbor IPs
     probe_ping: false              # if true, ICMP ping neighbor IPs (informational only)
+    # cache_enabled: true          # keep last-known CDP/LLDP links when devices go down
+    # cache_ttl_seconds: 0         # 0 = keep cached links until the device is removed from this file
   listen:
     host: 0.0.0.0
     port: 8080
