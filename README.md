@@ -266,10 +266,12 @@ Doing this before you start the kit saves time, because an empty map is almost a
     | --- | --- | --- |
     | Green | A device in `devices.yaml` that answered SNMP | The link is up |
     | Yellow | A device in `devices.yaml` that answered SNMP, but has a port that is enabled and down, or a down link (Warning) | — |
-    | Red | A device in `devices.yaml` that did not answer SNMP | A known port on the link is down |
+    | Red | A device in `devices.yaml` that did not answer SNMP | A known port on the link is down, or either end of the link is unreachable |
     | Gray | A neighbor found through CDP/LLDP that is not in `devices.yaml` (not polled) | — |
 
     Each node shows its name, IP address, status (`Up`, `Warning`, `Down`, or `Unmanaged`) and role (`Core`, `Dist`, `Access`, `AP`, and so on). Larger circles are closer to the core. Each line is labeled with the ports at both ends, for example `Gi1/0/1 ↔ Gi0/1`, and runs from the higher tier toward the lower tier. Hover over a node or line to see extra details such as platform, neighbor count, and protocol (CDP, LLDP or both). A yellow Warning node also shows why it is yellow, for example `1 interface down: Gi1/0/48`. Ports that are shut on purpose do not cause a warning.
+
+    If a polled device goes down, or an up neighbor stops listing it after CDP/LLDP hold time, the poller keeps the last-known links so the tree stays wired together. Those cached links are drawn red. The cache is saved in the poller's output folder (`/data` in Docker, so `docker restart cdp-poller` does not wipe it). Devices removed from `devices.yaml` are dropped from the cache on the next poll. Optional: set `TOPOLOGY_CACHE_TTL` to a number of seconds to expire unused cache entries, or start the poller with `--clear-cache` / `TOPOLOGY_CACHE_CLEAR=true` to wipe the cache.
 
 20. **Use the tables.** **Device status** lists every node with its address, role and color-coded status. **Links** lists every connection with its ports and up/down state. The **Device** menu at the top is there for later Kentik filters.
 
@@ -435,7 +437,7 @@ Run these from the kit folder.
 ## What has been tested
 
 - The kit has run on an Ubuntu VM with Docker Compose, polling lab devices and showing the map in Grafana.
-- The unit tests (`python3 -m unittest discover -s tests`) cover SNMP output parsing, link de-duplication, CDP/LLDP merging, layered layout, Warning colors, the 25-device simulator, and label sync.
+- The unit tests (`python3 -m unittest discover -s tests`) cover SNMP output parsing, link de-duplication, CDP/LLDP merging, layered layout, Warning colors, last-known topology cache during outages, the 25-device simulator, and label sync.
 - The Docker setup in this guide was **not** started while writing it, and the Ubuntu package names in steps 4 and 6 were not checked against a live Ubuntu VM. The screens in this guide are illustrations or example output, not screenshots.
 
 ---

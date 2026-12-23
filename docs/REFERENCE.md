@@ -26,6 +26,7 @@ Kentik’s native maps don’t yet plot CDP-discovered links, so this Grafana vi
 | `docker-compose.sim.yml` + `sim/` | Optional 25-device SNMP v2c simulator (off by default). Start with `./sim/simctl.sh start` |
 | `tests/test_layout.py` | Layered layout: tier order, node labels, radius, and dashboard JSON |
 | `tests/test_warning.py` | Yellow Warning state, admin-down ports, and simulator `/warn` |
+| `tests/test_topology_cache.py` | Last-known edges during outages, poller reload, recovery, TTL, and config pruning |
 | `tests/test_sim_network.py` | Simulator inventory, extra devices YAML merge, and live 25-node SNMP poll |
 
 Node colors:
@@ -49,7 +50,8 @@ On each cycle, for every seed device, the poller:
 4. Optionally walks LLDP `lldpRemTable` (`lldpRemSysName`, `lldpRemPortId`, `lldpRemPortDesc`, `lldpRemChassisId`, `lldpRemSysDesc`) and maps the local port through `lldpLocPortTable`. Useful for non-Cisco neighbors.
 5. Dedupes A→B and B→A, and CDP+LLDP sightings of the same ports (Cisco long and short names such as `GigabitEthernet1/0/1` and `Gi1/0/1` are treated as the same).
    Some devices advertise different IDs over CDP and LLDP. For example, an access point may show its MAC (no separators) as the CDP device ID but a friendly name as the LLDP system name, with different remote port names (`Port 0` vs `eth0`). For each seed, the poller keeps the LLDP chassis ID and treats the two sightings as one device when the CDP ID is a MAC and equals the LLDP chassis ID (or the LLDP port ID, when that is a MAC). The node takes the LLDP system name and keeps the CDP IP and platform, and the link becomes one edge with protocol `CDP,LLDP`. Only if the LLDP chassis ID is missing or not a MAC does it fall back to: same local port (case-insensitive, so `fa1` = `fastethernet1`) and matching platform/description, and only when exactly one candidate matches. Neighbours with different chassis MACs are never merged, even on the same local port (for example two devices reached through an unmanaged switch).
-6. Writes Node Graph JSON and serves `GET /graph.json`, `/nodes.json`, `/edges.json`, and `/health`. Default interval is 120 seconds (set `POLL_INTERVAL` or `defaults.poll.interval_seconds`).
+6. Merges last-known CDP/LLDP neighbours from `topology_cache.json` in the output directory when a seed is unreachable or an up device has dropped a down neighbour. Cached links whose endpoint is down are drawn red. The cache is pruned when a device is removed from the seed list. Optional TTL: `TOPOLOGY_CACHE_TTL` or `defaults.poll.cache_ttl_seconds` (0 = keep until removed). Clear with `--clear-cache` or `TOPOLOGY_CACHE_CLEAR=true`.
+7. Writes Node Graph JSON and serves `GET /graph.json`, `/nodes.json`, `/edges.json`, and `/health`. Default interval is 120 seconds (set `POLL_INTERVAL` or `defaults.poll.interval_seconds`).
 
 SNMP access uses the **net-snmp** CLI (`snmpget` / `snmpwalk`) when it is on `PATH` (the Docker image includes it). If it is not, the poller falls back to **pysnmp** when that package is installed.
 
