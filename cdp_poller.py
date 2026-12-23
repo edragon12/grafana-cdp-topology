@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import concurrent.futures
 import json
 import logging
 import os
@@ -52,6 +53,7 @@ OID_SYS_NAME = "1.3.6.1.2.1.1.5.0"
 # IF-MIB
 OID_IF_DESCR = "1.3.6.1.2.1.2.2.1.2"       # ifDescr  (ifTable)
 OID_IF_OPER = "1.3.6.1.2.1.2.2.1.8"        # ifOperStatus (ifTable)
+OID_IF_ADMIN = "1.3.6.1.2.1.2.2.1.7"       # ifAdminStatus (ifTable): 1=up, 2=down, 3=testing
 OID_IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"     # ifName (ifXTable)
 
 # CISCO-CDP-MIB cdpCacheTable 1.3.6.1.4.1.9.9.23.1.2.1
@@ -89,6 +91,7 @@ IF_OPER = {
 COLOR_UP = "#73BF69"
 COLOR_DOWN = "#F2495C"
 COLOR_UNMANAGED = "#8E8E8E"
+COLOR_WARN = "#FADE2A"  # Grafana yellow: reachable device with a down/degraded port or link
 
 # Cisco short <-> long interface prefixes used when deduping links
 _PORT_ABBREV = [
@@ -174,6 +177,7 @@ class DeviceSnapshot:
     cdp_device_id: str = ""
     interfaces: dict[int, str] = field(default_factory=dict)  # ifIndex -> ifName
     oper_status: dict[int, int] = field(default_factory=dict)  # ifIndex -> ifOperStatus
+    admin_status: dict[int, int] = field(default_factory=dict)  # ifIndex -> ifAdminStatus
     neighbors: list[Neighbor] = field(default_factory=list)
     error: str = ""
 
@@ -183,13 +187,18 @@ class DeviceSnapshot:
 # ---------------------------------------------------------------------------
 
 def expand_env(value: str) -> str:
-    """Replace ${VAR} and $VAR from the environment."""
+    """Replace ${VAR}, ${VAR:-default}, and $VAR from the environment."""
     if not isinstance(value, str):
         return value
+
+    def repl_default(match: re.Match) -> str:
+        val = os.environ.get(match.group(1))
+        return val if val else match.group(2)
 
     def repl(match: re.Match) -> str:
         return os.environ.get(match.group(1), match.group(0))
 
+    value = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}", repl_default, value)
     value = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", repl, value)
     value = re.sub(r"\$([A-Za-z_][A-Za-z0-9_]*)", repl, value)
     return value
@@ -606,19 +615,210 @@ def _pysnmp_value(value: Any) -> Any:
     return pretty.strip().strip('"')
 
 
+class BuiltinSnmpBackend(SnmpBackend):
+    """Pure-Python stdlib SNMP v2c backend (fallback when net-snmp and pysnmp are absent)."""
+
+    name = "builtin"
+
+    def __init__(self) -> None:
+        self._req_id = 1000
+        self._lock = threading.Lock()
+
+    def _next_id(self) -> int:
+        with self._lock:
+            self._req_id = (self._req_id + 1) & 0x7FFFFFFF
+            return self._req_id
+
+    @staticmethod
+    def _split_host_port(host: str) -> tuple[str, int]:
+        if ":" in host and host.count(":") == 1:
+            h, p_str = host.rsplit(":", 1)
+            if p_str.isdigit():
+                return h, int(p_str)
+        return host, 161
+
+    @staticmethod
+    def _ber_len(n: int) -> bytes:
+        if n < 0x80:
+            return bytes([n])
+        out: list[int] = []
+        while n:
+            out.insert(0, n & 0xFF)
+            n >>= 8
+        return bytes([0x80 | len(out)] + out)
+
+    @classmethod
+    def _tlv(cls, tag: int, payload: bytes) -> bytes:
+        return bytes([tag]) + cls._ber_len(len(payload)) + payload
+
+    @classmethod
+    def _enc_int(cls, v: int) -> bytes:
+        if v == 0:
+            return cls._tlv(0x02, b"\x00")
+        n = (v.bit_length() + 8) // 8
+        b = v.to_bytes(n, "big", signed=True)
+        while len(b) > 1 and ((b[0] == 0x00 and b[1] < 0x80) or (b[0] == 0xFF and b[1] >= 0x80)):
+            b = b[1:]
+        return cls._tlv(0x02, b)
+
+    @classmethod
+    def _enc_oid(cls, oid: str) -> bytes:
+        parts = [int(x) for x in oid.strip(".").split(".") if x]
+        if len(parts) < 2:
+            parts += [0] * (2 - len(parts))
+        subs = [parts[0] * 40 + parts[1]] + parts[2:]
+        out = bytearray()
+        for s in subs:
+            chunk = [s & 0x7F]
+            s >>= 7
+            while s:
+                chunk.insert(0, 0x80 | (s & 0x7F))
+                s >>= 7
+            out.extend(chunk)
+        return cls._tlv(0x06, bytes(out))
+
+    @staticmethod
+    def _ber_read(buf: bytes, pos: int) -> tuple[int, bytes, int]:
+        tag = buf[pos]
+        pos += 1
+        lb = buf[pos]
+        pos += 1
+        if lb < 0x80:
+            length = lb
+        else:
+            n = lb & 0x7F
+            length = int.from_bytes(buf[pos : pos + n], "big")
+            pos += n
+        return tag, buf[pos : pos + length], pos + length
+
+    @staticmethod
+    def _dec_oid(b: bytes) -> str:
+        if not b:
+            return ""
+        first = b[0]
+        if first < 40:
+            out = [0, first]
+        elif first < 80:
+            out = [1, first - 40]
+        else:
+            out = [2, first - 80]
+        val = 0
+        for byte in b[1:]:
+            val = (val << 7) | (byte & 0x7F)
+            if not (byte & 0x80):
+                out.append(val)
+                val = 0
+        return ".".join(str(x) for x in out)
+
+    @classmethod
+    def _dec_value(cls, tag: int, val: bytes) -> Any:
+        if tag == 0x02:
+            return int.from_bytes(val, "big", signed=True) if val else 0
+        if tag in (0x41, 0x42, 0x43, 0x46):
+            return int.from_bytes(val, "big", signed=False) if val else 0
+        if tag == 0x40 and len(val) == 4:
+            return ".".join(str(b) for b in val)
+        if tag == 0x06:
+            return cls._dec_oid(val)
+        if tag == 0x04:
+            try:
+                text = val.decode("utf-8")
+                if all(32 <= ord(ch) <= 126 or ch in "\r\n\t" for ch in text):
+                    return text
+            except UnicodeDecodeError:
+                pass
+            return val
+        if tag in (0x05, 0x80, 0x81, 0x82):
+            return None
+        return val
+
+    def _exchange(self, host: str, creds: SnmpCreds, pdu_type: int, oids: list[str]) -> list[tuple[str, int, Any]]:
+        if creds.version == "3":
+            raise SnmpError("Builtin SNMP backend only supports v2c; install net-snmp or pysnmp for v3")
+        ip, port = self._split_host_port(host)
+        rid = self._next_id()
+        vbs = b"".join(self._tlv(0x30, self._enc_oid(o) + self._tlv(0x05, b"")) for o in oids)
+        pdu = self._tlv(pdu_type, self._enc_int(rid) + self._enc_int(0) + self._enc_int(0) + self._tlv(0x30, vbs))
+        pkt = self._tlv(0x30, self._enc_int(1) + self._tlv(0x04, creds.community.encode("utf-8")) + pdu)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(creds.timeout)
+        try:
+            last_err: Exception | None = None
+            for _ in range(max(1, creds.retries + 1)):
+                try:
+                    sock.sendto(pkt, (ip, port))
+                    data, _ = sock.recvfrom(65535)
+                    break
+                except OSError as exc:
+                    last_err = exc
+            else:
+                raise SnmpError(f"SNMP timeout talking to {host}: {last_err}")
+        finally:
+            sock.close()
+
+        _, body, _ = self._ber_read(data, 0)
+        p = 0
+        _, _, p = self._ber_read(body, p)
+        _, _, p = self._ber_read(body, p)
+        _, rpdu, _ = self._ber_read(body, p)
+        q = 0
+        _, _, q = self._ber_read(rpdu, q)
+        _, es_b, q = self._ber_read(rpdu, q)
+        _, _, q = self._ber_read(rpdu, q)
+        _, vbl, _ = self._ber_read(rpdu, q)
+        err_status = int.from_bytes(es_b, "big", signed=True) if es_b else 0
+        if err_status != 0:
+            raise SnmpError(f"SNMP errorStatus={err_status} from {host}")
+        results: list[tuple[str, int, Any]] = []
+        r = 0
+        while r < len(vbl):
+            _, vb, r = self._ber_read(vbl, r)
+            _, ob, s = self._ber_read(vb, 0)
+            vtag, vbytes, _ = self._ber_read(vb, s)
+            results.append((self._dec_oid(ob), vtag, self._dec_value(vtag, vbytes)))
+        return results
+
+    def get(self, host: str, creds: SnmpCreds, oids: list[str]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for oid, tag, val in self._exchange(host, creds, 0xA0, oids):
+            if tag not in (0x80, 0x81, 0x82):
+                out[normalize_oid(oid)] = val
+        return out
+
+    def walk(self, host: str, creds: SnmpCreds, oid: str) -> dict[str, Any]:
+        base = normalize_oid(oid)
+        cur = base
+        out: dict[str, Any] = {}
+        for _ in range(10000):
+            vbs = self._exchange(host, creds, 0xA1, [cur])
+            if not vbs:
+                break
+            nxt, tag, val = vbs[0]
+            nxt = normalize_oid(nxt)
+            if tag in (0x80, 0x81, 0x82) or nxt == cur:
+                break
+            if not (nxt == base or nxt.startswith(base + ".")):
+                break
+            out[nxt] = val
+            cur = nxt
+        return out
+
+
 def choose_backend(preferred: str | None = None) -> SnmpBackend:
     preferred = (preferred or os.environ.get("SNMP_BACKEND") or "auto").lower()
     if preferred in {"net-snmp", "snmp", "cli"}:
         return NetSnmpBackend()
     if preferred in {"pysnmp", "python"}:
         return PySnmpBackend()
+    if preferred in {"builtin", "stdlib"}:
+        return BuiltinSnmpBackend()
     # auto
     if subprocess.run(["which", "snmpwalk"], capture_output=True).returncode == 0:
         return NetSnmpBackend()
     try:
         return PySnmpBackend()
     except SnmpError:
-        return NetSnmpBackend()  # will error clearly on first use
+        return BuiltinSnmpBackend()
 
 
 # ---------------------------------------------------------------------------
@@ -799,6 +999,18 @@ def poll_device(backend: SnmpBackend, device: SeedDevice, walk_lldp: bool = True
         log.warning("ifOperStatus walk failed on %s: %s", device.host, exc)
 
     snap.interfaces, snap.oper_status = parse_interfaces(if_name, if_descr, if_oper)
+    # ifAdminStatus tells intentionally shut ports (admin down) apart from
+    # ports that are enabled but down, which is what "Warning" means.
+    try:
+        if_admin = backend.walk(device.host, device.creds, OID_IF_ADMIN)
+    except SnmpError:
+        if_admin = {}
+    snap.admin_status = {}
+    for key, val in if_admin.items():
+        idx = _table_ifindex(key, OID_IF_ADMIN)
+        code = expand_int_enum(val)
+        if idx is not None and code is not None:
+            snap.admin_status[idx] = code
 
     cdp_walks: dict[str, dict[str, Any]] = {}
     try:
@@ -1008,6 +1220,43 @@ def reconcile_all(snapshots: list[DeviceSnapshot]) -> None:
         reconcile_cdp_lldp(snap)
 
 
+# ---------------------------------------------------------------------------
+# Tier / role inference for layout (Layered Core -> Dist -> Access -> AP)
+# ---------------------------------------------------------------------------
+
+TIER_CORE, TIER_DIST, TIER_ACCESS, TIER_AP = 0, 1, 2, 3
+
+# (rank, role label, regex). Checked in this order, so "core" beats "switch"
+# in names like core-sw-01, and "access" beats the generic "switch".
+_TIER_RULES: list[tuple[int, str, "re.Pattern[str]"]] = [
+    (TIER_CORE, "Core", re.compile(r"core|head[\s_-]?end|spine", re.I)),
+    (TIER_DIST, "Router", re.compile(r"router|edgerouter|rtr", re.I)),
+    (TIER_DIST, "Dist", re.compile(r"dist|aggregat|(?:^|[^a-z])agg(?:[^a-z]|$)", re.I)),
+    (TIER_AP, "AP", re.compile(r"access[\s_-]?point|ap(?:[^a-z]|\d|$)|wifi|wi-fi|wireless|(?:^|[^a-z])mr\d", re.I)),
+    (TIER_ACCESS, "Access", re.compile(r"access|(?:^|[^a-z])acc(?:[^a-z]|\d|$)", re.I)),
+    (TIER_ACCESS, "Switch", re.compile(r"switch|(?:^|[^a-z])sw(?:[^a-z]|\d|$)", re.I)),
+]
+
+TIER_RADIUS = {TIER_CORE: 42, TIER_DIST: 36, TIER_ACCESS: 32, TIER_AP: 28}
+RADIUS_UNMANAGED = 28
+
+
+def infer_tier(*texts: str) -> tuple[int, str]:
+    """Return (tier rank, role label) from the first text that names a tier.
+
+    Pass name candidates in priority order (sysName, seed name, platform,
+    sysDescr). Unknown devices fall back to the Access tier (rank 2, "Switch").
+    """
+    for text in texts:
+        if not text:
+            continue
+        t = str(text)
+        for rank, role, pattern in _TIER_RULES:
+            if pattern.search(t):
+                return rank, role
+    return TIER_ACCESS, "Switch"
+
+
 def build_topology(
     snapshots: list[DeviceSnapshot],
     probe_unmanaged: bool = False,
@@ -1029,6 +1278,7 @@ def build_topology(
 
     alias_to_id: dict[str, str] = {}
     nodes_by_id: dict[str, dict[str, Any]] = {}
+    snap_by_node: dict[str, DeviceSnapshot] = {}
 
     for snap in snapshots:
         nid = node_id_for(snap)
@@ -1036,22 +1286,35 @@ def build_topology(
             color, status, role = COLOR_UP, "Up", "seed"
         else:
             color, status, role = COLOR_DOWN, "Down", "seed"
-        nodes_by_id[nid] = make_node(
+        _rank, tier_role = infer_tier(snap.sys_name, snap.seed_name, snap.sys_descr)
+        subtitle = snap.host if snap.host != nid else (snap.sys_descr[:40] if snap.sys_descr else "seed")
+        seed_details: dict[str, Any] = {
+            # Kept for kentik_label_sync.py (seed vs unmanaged).
+            "role": role,
+            "platform": snap.sys_descr[:80] if snap.sys_descr else "",
+            "neighbors": len({normalize_device_id(n.remote_id) for n in snap.neighbors if n.remote_id} - _aliases_for(snap)) or "",
+        }
+        # Only show IP / names in the hover card when they are not already shown.
+        if snap.host and snap.host != subtitle:
+            seed_details["ip"] = snap.host
+        if snap.seed_name and snap.seed_name != nid:
+            seed_details["seedName"] = snap.seed_name
+        if snap.error:
+            seed_details["error"] = snap.error
+        node = make_node(
             nid,
             title=nid,
-            subtitle=snap.host if snap.host != nid else (snap.sys_descr[:40] if snap.sys_descr else "seed"),
+            subtitle=subtitle,
             mainstat=status,
-            secondarystat=snap.host,
+            secondarystat=tier_role,
             color=color,
-            details={
-                "ip": snap.host,
-                "role": role,
-                "status": status,
-                "sysName": snap.sys_name or snap.seed_name,
-                "seedName": snap.seed_name,
-                "error": snap.error,
-            },
+            details=seed_details,
         )
+        node["nodeRadius"] = TIER_RADIUS.get(_rank, 32)
+        node["highlighted"] = not snap.reachable
+        node["_tier"] = _rank
+        nodes_by_id[nid] = node
+        snap_by_node[nid] = snap
         for alias in _aliases_for(snap):
             alias_to_id[alias] = nid
 
@@ -1101,21 +1364,28 @@ def build_topology(
         # Avoid colliding with a seed id
         if nid in nodes_by_id:
             nid = f"{nid} (unmanaged)"
-        nodes_by_id[nid] = make_node(
+        u_sub = entry.get("ip") or entry.get("platform") or "unmanaged neighbor"
+        u_details: dict[str, Any] = {
+            "role": "unmanaged",
+            "platform": entry.get("platform", ""),
+            "probe": entry.get("probe", ""),
+        }
+        # kentik_label_sync.py matches by IP; keep it only if the subtitle is not the IP.
+        if entry.get("ip") and entry.get("ip") != u_sub:
+            u_details["ip"] = entry.get("ip", "")
+        unode = make_node(
             nid,
             title=entry["title"],
-            subtitle=entry.get("platform") or entry.get("ip") or "unmanaged neighbor",
+            subtitle=u_sub,
             mainstat="Unmanaged",
-            secondarystat=entry.get("ip") or "",
+            secondarystat="Neighbor",
             color=COLOR_UNMANAGED,
-            details={
-                "ip": entry.get("ip", ""),
-                "role": "unmanaged",
-                "status": "unmanaged",
-                "platform": entry.get("platform", ""),
-                "probe": entry.get("probe", ""),
-            },
+            details=u_details,
         )
+        unode["nodeRadius"] = RADIUS_UNMANAGED
+        unode["highlighted"] = False
+        unode["_tier"] = infer_tier(entry["title"], entry.get("platform", ""))[0]
+        nodes_by_id[nid] = unode
         alias_to_id[key] = nid
         alias_to_id[normalize_device_id(entry["title"])] = nid
 
@@ -1160,26 +1430,43 @@ def build_topology(
                 "main": main,
             }
 
+    def tier_of(nid: str) -> int:
+        node = nodes_by_id.get(nid)
+        if node is not None and "_tier" in node:
+            return int(node["_tier"])
+        return infer_tier(nid)[0]
+
     edges: list[dict[str, Any]] = []
     for key, rec in edges_acc.items():
         eid = f"{key[0]}|{normalize_port(key[1])}|{key[2]}|{normalize_port(key[3])}"
         status = "Up" if rec["up"] else "Down"
-        edges.append(
-            make_edge(
-                eid,
-                source=rec["src"],
-                target=rec["dst"],
-                mainstat=rec["main"],
-                secondarystat=status,
-                color=COLOR_UP if rec["up"] else COLOR_DOWN,
-                details={
-                    "local_port": rec["local_port"],
-                    "remote_port": rec["remote_port"],
-                    "protocol": ",".join(rec["_protocols"]),
-                    "oper": status,
-                },
-            )
+        src, dst = rec["src"], rec["dst"]
+        port_src, port_dst = rec["local_port"], rec["remote_port"]
+        # Orient upstream -> downstream (core -> dist -> access -> AP) so the
+        # Grafana Layered layout puts tiers in left-to-right columns. Same-tier
+        # links (and equal names) keep alphabetical order.
+        if (tier_of(dst), dst.lower()) < (tier_of(src), src.lower()):
+            src, dst = dst, src
+            port_src, port_dst = port_dst, port_src
+        edge = make_edge(
+            eid,
+            source=src,
+            target=dst,
+            mainstat=f"{port_src} ↔ {port_dst}",
+            secondarystat=status,
+            color=COLOR_UP if rec["up"] else COLOR_DOWN,
+            details={
+                "protocol": ",".join(rec["_protocols"]),
+            },
         )
+        edge["highlighted"] = not rec["up"]
+        edges.append(edge)
+    edges.sort(key=lambda e: (tier_of(e["source"]), e["source"].lower(), e["target"].lower(), e["id"]))
+
+    apply_warning_state(nodes_by_id, edges, snap_by_node)
+
+    for node in nodes_by_id.values():
+        node.pop("_tier", None)
 
     meta = {
         "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -1189,6 +1476,59 @@ def build_topology(
         "edges": len(edges),
     }
     return list(nodes_by_id.values()), edges, meta
+
+
+def degraded_interfaces(snap: DeviceSnapshot) -> list[str]:
+    """Names of interfaces that are administratively enabled but not operationally up.
+
+    Ports that are shut on purpose (ifAdminStatus != 1) are ignored, so unused
+    ports do not put a healthy device into Warning. ifOperStatus notPresent(6)
+    is ignored too. If the device has no ifAdminStatus data, every port that is
+    not up counts.
+    """
+    out: list[str] = []
+    linked = {n.local_ifindex for n in snap.neighbors if n.local_ifindex is not None}
+    for idx, oper in sorted(snap.oper_status.items()):
+        if oper in (1, 6):
+            continue
+        admin = snap.admin_status.get(idx)
+        if admin is not None and admin != 1:
+            continue
+        name = snap.interfaces.get(idx) or f"ifIndex-{idx}"
+        out.append(normalize_port(name) or name)
+    return out
+
+
+def apply_warning_state(
+    nodes_by_id: dict[str, dict[str, Any]],
+    edges: list[dict[str, Any]],
+    snap_by_node: dict[str, DeviceSnapshot],
+) -> None:
+    """Mark reachable seed devices Yellow (Warning) when they have a port that
+    is enabled but down, or a Down link. Unreachable devices stay Red (Down)."""
+    down_links: dict[str, int] = {}
+    for e in edges:
+        if e.get("secondarystat") == "Down":
+            down_links[e["source"]] = down_links.get(e["source"], 0) + 1
+            down_links[e["target"]] = down_links.get(e["target"], 0) + 1
+    for nid, snap in snap_by_node.items():
+        node = nodes_by_id.get(nid)
+        if node is None or not snap.reachable:
+            continue
+        bad = degraded_interfaces(snap)
+        links = down_links.get(nid, 0)
+        if not bad and not links:
+            continue
+        reasons: list[str] = []
+        if bad:
+            shown = ", ".join(bad[:4]) + (f" +{len(bad) - 4} more" if len(bad) > 4 else "")
+            reasons.append(f"{len(bad)} interface{'s' if len(bad) != 1 else ''} down: {shown}")
+        if links:
+            reasons.append(f"{links} link{'s' if links != 1 else ''} down")
+        node["mainstat"] = node["mainStat"] = "Warning"
+        node["color"] = COLOR_WARN
+        node["highlighted"] = True
+        node["detail__warning"] = "; ".join(reasons)
 
 
 def make_node(
@@ -1587,6 +1927,9 @@ def merge_snapshots(primary: list[DeviceSnapshot], secondary: list[DeviceSnapsho
         for idx, oper in snap.oper_status.items():
             if overwrite_status or idx not in existing.oper_status:
                 existing.oper_status[idx] = oper
+        for idx, admin in snap.admin_status.items():
+            if overwrite_status or idx not in existing.admin_status:
+                existing.admin_status[idx] = admin
         have = {(n.protocol, normalize_device_id(n.remote_id), normalize_port(n.local_port), normalize_port(n.remote_port)) for n in existing.neighbors}
         for neigh in snap.neighbors:
             key = (neigh.protocol, normalize_device_id(neigh.remote_id), normalize_port(neigh.local_port), normalize_port(neigh.remote_port))
@@ -1679,12 +2022,15 @@ def load_config(path: Path) -> dict[str, Any]:
     return data
 
 
-def devices_from_config(cfg: dict[str, Any]) -> tuple[list[SeedDevice], SnmpCreds, dict[str, Any]]:
+def devices_from_config(
+    cfg: dict[str, Any],
+    use_env_community_override: bool = True,
+) -> tuple[list[SeedDevice], SnmpCreds, dict[str, Any]]:
     defaults_raw = (cfg.get("defaults") or {}).get("snmp") or {}
     default_creds = SnmpCreds.from_dict(defaults_raw)
     # Allow SNMP_COMMUNITY to override when the yaml still says public/placeholder
     env_comm = os.environ.get("SNMP_COMMUNITY")
-    if env_comm and default_creds.community in {"public", "", "${SNMP_COMMUNITY}"}:
+    if use_env_community_override and env_comm and default_creds.community in {"public", "", "${SNMP_COMMUNITY}"}:
         default_creds.community = env_comm
     poll = (cfg.get("defaults") or {}).get("poll") or {}
     listen = (cfg.get("defaults") or {}).get("listen") or {}
@@ -1729,8 +2075,28 @@ def devices_from_config(cfg: dict[str, Any]) -> tuple[list[SeedDevice], SnmpCred
         "kentik_cdp_query": kentik.get("cdp_query") or kentik.get("queries", {}).get("cdp"),
         "kentik_field_map": kentik.get("field_map") or {},
         "snmp_fallback": bool(kentik.get("snmp_fallback", True)),
+        "poll_concurrency": int(poll.get("concurrency") or os.environ.get("POLL_CONCURRENCY") or 8),
     }
     return devices, default_creds, options
+
+
+def load_extra_devices(paths: list[Path]) -> list[SeedDevice]:
+    """Load additional seed devices from optional YAML files (e.g. simulated network).
+
+    Each extra file uses its own defaults.snmp without being overridden by the
+    primary SNMP_COMMUNITY environment variable, so lab and simulated
+    communities stay independent.
+    """
+    extra: list[SeedDevice] = []
+    for path in paths:
+        if not path.exists():
+            log.warning("Extra devices file not found (skipping): %s", path)
+            continue
+        cfg = load_config(path)
+        devs, _, _ = devices_from_config(cfg, use_env_community_override=False)
+        log.info("Loaded %d extra seed device(s) from %s", len(devs), path)
+        extra.extend(devs)
+    return extra
 
 
 class TopologyState:
@@ -1819,10 +2185,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def poll_snmp_devices(devices: list[SeedDevice], options: dict[str, Any], backend: SnmpBackend) -> list[DeviceSnapshot]:
-    snapshots: list[DeviceSnapshot] = []
-    for dev in devices:
+    walk_lldp = options.get("walk_lldp", True)
+    concurrency = max(1, int(options.get("poll_concurrency") or 1))
+
+    def _one(dev: SeedDevice) -> DeviceSnapshot:
         log.info("SNMP polling %s (%s)", dev.name, dev.host)
-        snap = poll_device(backend, dev, walk_lldp=options.get("walk_lldp", True))
+        snap = poll_device(backend, dev, walk_lldp=walk_lldp)
         if snap.reachable:
             log.info(
                 "  %s sysName=%s neighbors=%d interfaces=%d",
@@ -1833,8 +2201,13 @@ def poll_snmp_devices(devices: list[SeedDevice], options: dict[str, Any], backen
             )
         else:
             log.warning("  %s unreachable: %s", dev.host, snap.error)
-        snapshots.append(snap)
-    return snapshots
+        return snap
+
+    if concurrency <= 1 or len(devices) <= 1:
+        return [_one(dev) for dev in devices]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(concurrency, len(devices))) as pool:
+        return list(pool.map(_one, devices))
 
 
 def run_poll(
@@ -1900,6 +2273,12 @@ def serve_forever(host: str, port: int, stop: threading.Event) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="CDP/LLDP poller for Grafana Node Graph")
     parser.add_argument("--config", default=os.environ.get("DEVICES_YAML", "devices.yaml"), help="Path to devices.yaml")
+    parser.add_argument(
+        "--extra-config",
+        action="append",
+        default=[],
+        help="Additional devices YAML file(s) to merge (also reads EXTRA_DEVICES_YAML, comma-separated)",
+    )
     parser.add_argument("--once", action="store_true", help="Poll once, write JSON, and exit")
     parser.add_argument("--sample", action="store_true", help="Write bundled example JSON (no SNMP) and exit")
     parser.add_argument("--output-dir", default=None, help="Directory for nodes.json / edges.json / graph.json")
@@ -1948,6 +2327,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     cfg = load_config(cfg_path)
     devices, default_creds, options = devices_from_config(cfg)
+    extra_raw: list[str] = list(args.extra_config or [])
+    env_extra = os.environ.get("EXTRA_DEVICES_YAML", "").strip()
+    if env_extra:
+        extra_raw.extend(part.strip() for part in env_extra.split(",") if part.strip())
+    if extra_raw:
+        devices.extend(load_extra_devices([Path(p) for p in extra_raw]))
     if args.source:
         options["source"] = args.source.strip().lower()
         if options["source"] in {"kentik+snmp", "snmp+kentik"}:

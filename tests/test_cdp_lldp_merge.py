@@ -105,7 +105,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(len(edges), 2)
         by_id = {n["id"]: n for n in nodes}
         ap = by_id["ap-cloud-01"]
-        self.assertEqual(ap["detail__ip"], "192.0.2.31")
+        self.assertEqual(ap.get("detail__ip") or ap["subtitle"], "192.0.2.31")
         self.assertEqual(ap["detail__platform"], "Example Cloud Managed AP")
         self.assertEqual(ap["detail__role"], "unmanaged")
         ap_edges = [e for e in edges if "ap-cloud-01" in {e["source"], e["target"]}]
@@ -149,8 +149,8 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(ids(nodes), ["access-sw-01", "ap-cloud-a", "ap-cloud-b"])
         self.assertEqual(len(edges), 2)
         by_id = {n["id"]: n for n in nodes}
-        self.assertEqual(by_id["ap-cloud-a"]["detail__ip"], "192.0.2.31")
-        self.assertEqual(by_id["ap-cloud-b"]["detail__ip"], "192.0.2.32")
+        self.assertEqual(by_id["ap-cloud-a"].get("detail__ip") or by_id["ap-cloud-a"]["subtitle"], "192.0.2.31")
+        self.assertEqual(by_id["ap-cloud-b"].get("detail__ip") or by_id["ap-cloud-b"]["subtitle"], "192.0.2.32")
 
     def test_same_model_different_chassis_not_merged_by_fallback(self):
         # LLDP chassis is a MAC that differs from the CDP MAC: never merge, even same port/model.
@@ -182,7 +182,8 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(ids(nodes), ["access-sw-01", "ap-cloud-01"])
         self.assertEqual(len(edges), 1)
         self.assertEqual(edges[0]["detail__protocol"], "CDP,LLDP")
-        self.assertEqual(nodes[1]["detail__ip"] if nodes[1]["id"] == "ap-cloud-01" else nodes[0]["detail__ip"],
+        ap_n = nodes[1] if nodes[1]["id"] == "ap-cloud-01" else nodes[0]
+        self.assertEqual(ap_n.get("detail__ip") or ap_n["subtitle"],
                          "192.0.2.31")
 
     def test_fallback_chassis_not_a_mac(self):

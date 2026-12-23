@@ -13,14 +13,14 @@
       "type": "text",
       "title": "About this dashboard",
       "gridPos": {
-        "h": 5,
+        "h": 4,
         "w": 24,
         "x": 0,
         "y": 0
       },
       "options": {
         "mode": "markdown",
-        "content": "**CDP / LLDP topology (live links and device status)** \u2014 served by the poller at `http://poller:8080/graph.json` and drawn with Grafana's Node Graph panel via the Infinity data source.\n\nGreen = seed device or link up, red = seed device or link down, gray = neighbor seen in CDP/LLDP but not in the seed inventory.\n\n**Kentik traffic and NMS panels are not pre-built.** The Kentik Connect Datasource query JSON for v3.0 is not published, so those queries have to be added in the UI after you connect the plugin (region, email, API token). Suggested starting points, from documented v3 capabilities: measurement family **Traffic** (bits/s, dimension Device or Interface, Top N 10), and if NMS is in the tenant, **NMS Device Health** / **NMS Interfaces**. You can also import the plugin's bundled dashboards from **Connections > Data sources > Kentik > Dashboards**. Events (syslog, traps) are not available in plugin v3.0."
+        "content": "**CDP / LLDP topology (live links and device status)** \u2014 served by the poller at `http://poller:8080/graph.json` and drawn with Grafana's Node Graph panel via the Infinity data source.\n\nGreen = seed device or link up, yellow = Warning (device is up, but one of its ports or links is down or degraded), red = seed device or link down, gray = neighbor seen in CDP/LLDP but not in the seed inventory.\n\n**Kentik traffic and NMS panels are not pre-built.** The Kentik Connect Datasource query JSON for v3.0 is not published, so those queries have to be added in the UI after you connect the plugin (region, email, API token). Suggested starting points, from documented v3 capabilities: measurement family **Traffic** (bits/s, dimension Device or Interface, Top N 10), and if NMS is in the tenant, **NMS Device Health** / **NMS Interfaces**. You can also import the plugin's bundled dashboards from **Connections > Data sources > Kentik > Dashboards**. Events (syslog, traps) are not available in plugin v3.0."
       },
       "transparent": true,
       "id": 1
@@ -30,10 +30,10 @@
       "title": "Layer-2 topology (CDP / LLDP)",
       "description": "Nodes and edges from the poller. Official Node Graph fields: nodes need id (optional title, subtitle, mainstat, secondarystat, color, arc__*, detail__*); edges need id, source, target (optional mainstat, secondarystat, color).",
       "gridPos": {
-        "h": 18,
-        "w": 16,
+        "h": 22,
+        "w": 24,
         "x": 0,
-        "y": 5
+        "y": 4
       },
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
@@ -86,6 +86,7 @@
         }
       ],
       "options": {
+        "layoutAlgorithm": "layered",
         "nodes": {},
         "edges": {}
       },
@@ -95,10 +96,10 @@
       "type": "table",
       "title": "Device status",
       "gridPos": {
-        "h": 18,
-        "w": 8,
-        "x": 16,
-        "y": 5
+        "h": 12,
+        "w": 12,
+        "x": 0,
+        "y": 26
       },
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
@@ -144,6 +145,46 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "Up": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "Warning": {
+                        "color": "yellow",
+                        "index": 1
+                      },
+                      "Down": {
+                        "color": "red",
+                        "index": 2
+                      },
+                      "Unmanaged": {
+                        "color": "#8E8E8E",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
           }
         ]
       },
@@ -179,8 +220,8 @@
             "renameByName": {
               "title": "Device",
               "mainstat": "Status",
-              "subtitle": "Detail",
-              "secondarystat": "Address"
+              "subtitle": "Address",
+              "secondarystat": "Role"
             }
           }
         }
@@ -190,10 +231,10 @@
       "type": "table",
       "title": "Links",
       "gridPos": {
-        "h": 10,
-        "w": 24,
-        "x": 0,
-        "y": 23
+        "h": 12,
+        "w": 12,
+        "x": 12,
+        "y": 26
       },
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
@@ -253,7 +294,52 @@
             }
           }
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "Up": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "Warning": {
+                        "color": "yellow",
+                        "index": 1
+                      },
+                      "Down": {
+                        "color": "red",
+                        "index": 2
+                      },
+                      "Unmanaged": {
+                        "color": "#8E8E8E",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "type": "text",
@@ -262,7 +348,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 33
+        "y": 38
       },
       "options": {
         "mode": "markdown",

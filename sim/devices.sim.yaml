@@ -1,0 +1,60 @@
+# Auto-generated seed inventory for the optional simulated network.
+# Loaded alongside your real devices.yaml via EXTRA_DEVICES_YAML.
+# Do not overwrite your real devices.yaml with this file.
+defaults:
+  snmp:
+    version: 2c
+    community: ${SIM_SNMP_COMMUNITY:-public}
+    timeout: 2
+    retries: 1
+devices:
+  - name: site-a-core-01
+    host: 172.30.200.11
+  - name: site-a-core-02
+    host: 172.30.200.12
+  - name: site-a-dist-01
+    host: 172.30.200.13
+  - name: site-a-dist-02
+    host: 172.30.200.14
+  - name: site-a-acc-01
+    host: 172.30.200.15
+  - name: site-a-acc-02
+    host: 172.30.200.16
+  - name: site-a-acc-03
+    host: 172.30.200.17
+  - name: site-a-acc-04
+    host: 172.30.200.18
+  - name: site-a-ap-01
+    host: 172.30.200.19
+  - name: site-a-ap-02
+    host: 172.30.200.20
+  - name: site-a-ap-03
+    host: 172.30.200.21
+  - name: site-a-ap-04
+    host: 172.30.200.22
+  - name: site-a-ap-05
+    host: 172.30.200.23
+  - name: site-b-core-01
+    host: 172.30.200.24
+  - name: site-b-core-02
+    host: 172.30.200.25
+  - name: site-b-dist-01
+    host: 172.30.200.26
+  - name: site-b-dist-02
+    host: 172.30.200.27
+  - name: site-b-acc-01
+    host: 172.30.200.28
+  - name: site-b-acc-02
+    host: 172.30.200.29
+  - name: site-b-acc-03
+    host: 172.30.200.30
+  - name: site-b-acc-04
+    host: 172.30.200.31
+  - name: site-b-ap-01
+    host: 172.30.200.32
+  - name: site-b-ap-02
+    host: 172.30.200.33
+  - name: site-b-ap-03
+    host: 172.30.200.34
+  - name: site-b-ap-04
+    host: 172.30.200.35

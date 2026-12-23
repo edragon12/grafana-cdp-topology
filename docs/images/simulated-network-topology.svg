@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" font-family="DejaVu Sans, Arial, Helvetica, sans-serif">
+  <rect width="1120" height="560" fill="#f8fafc" rx="12"/>
+  <text x="560" y="36" text-anchor="middle" font-size="20" font-weight="bold" fill="#0f172a">Optional 25-Device Simulated Network Add-On (SNMP v2c + CDP / LLDP)</text>
+  <text x="560" y="58" text-anchor="middle" font-size="12.5" fill="#475569">Discovered by cdp-poller over real SNMP alongside your real lab devices — no static JSON shortcuts</text>
+
+  <!-- Site A box -->
+  <rect x="28" y="80" width="490" height="330" rx="10" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+  <rect x="28" y="80" width="490" height="34" rx="10" fill="#dbeafe"/>
+  <text x="273" y="102" text-anchor="middle" font-size="14" font-weight="bold" fill="#1e3a8a">Site A — 13 Simulated Devices (172.30.200.11 – .23)</text>
+
+  <!-- Site A Core -->
+  <rect x="92" y="130" width="160" height="44" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1.8"/>
+  <text x="172" y="149" text-anchor="middle" font-size="12" font-weight="bold" fill="#14532d">site-a-core-01</text>
+  <text x="172" y="165" text-anchor="middle" font-size="10.5" fill="#166534">Core / Head-end (.11)</text>
+
+  <rect x="294" y="130" width="160" height="44" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1.8"/>
+  <text x="374" y="149" text-anchor="middle" font-size="12" font-weight="bold" fill="#14532d">site-a-core-02</text>
+  <text x="374" y="165" text-anchor="middle" font-size="10.5" fill="#166534">Core / Head-end (.12)</text>
+
+  <!-- Site A Dist -->
+  <rect x="92" y="206" width="160" height="44" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="172" y="225" text-anchor="middle" font-size="12" font-weight="bold" fill="#14532d">site-a-dist-01</text>
+  <text x="172" y="241" text-anchor="middle" font-size="10.5" fill="#166534">Distribution (.13)</text>
+
+  <rect x="294" y="206" width="160" height="44" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="374" y="225" text-anchor="middle" font-size="12" font-weight="bold" fill="#14532d">site-a-dist-02</text>
+  <text x="374" y="241" text-anchor="middle" font-size="10.5" fill="#166534">Distribution (.14)</text>
+
+  <!-- Site A Access -->
+  <rect x="46" y="282" width="106" height="40" rx="6" fill="#dcfce7" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="99" y="299" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#14532d">site-a-acc-01</text>
+  <text x="99" y="314" text-anchor="middle" font-size="9.5" fill="#166534">Access (.15)</text>
+
+  <rect x="162" y="282" width="106" height="40" rx="6" fill="#dcfce7" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="215" y="299" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#14532d">site-a-acc-02</text>
+  <text x="215" y="314" text-anchor="middle" font-size="9.5" fill="#166534">Access (.16)</text>
+
+  <rect x="278" y="282" width="106" height="40" rx="6" fill="#dcfce7" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="331" y="299" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#14532d">site-a-acc-03</text>
+  <text x="331" y="314" text-anchor="middle" font-size="9.5" fill="#166534">Access (.17)</text>
+
+  <rect x="394" y="282" width="106" height="40" rx="6" fill="#dcfce7" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="447" y="299" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#14532d">site-a-acc-04</text>
+  <text x="447" y="314" text-anchor="middle" font-size="9.5" fill="#166534">Access (.18)</text>
+
+  <!-- Site A APs -->
+  <rect x="46" y="352" width="454" height="40" rx="6" fill="#f0fdf4" stroke="#16a34a" stroke-dasharray="4 3" stroke-width="1.3"/>
+  <text x="273" y="369" text-anchor="middle" font-size="11.5" font-weight="bold" fill="#14532d">5 Access Points: site-a-ap-01 .. site-a-ap-05 (.19 – .23)</text>
+  <text x="273" y="384" text-anchor="middle" font-size="10" fill="#166534">Connected via eth0 to site-a-acc-01..04 (2 APs on acc-01, 1 each on acc-02..04)</text>
+
+  <!-- Site A links -->
+  <line x1="252" y1="152" x2="294" y2="152" stroke="#16a34a" stroke-width="2"/>
+  <line x1="172" y1="174" x2="172" y2="206" stroke="#16a34a" stroke-width="1.8"/>
+  <line x1="196" y1="174" x2="350" y2="206" stroke="#16a34a" stroke-width="1.5"/>
+  <line x1="350" y1="174" x2="196" y2="206" stroke="#16a34a" stroke-width="1.5"/>
+  <line x1="374" y1="174" x2="374" y2="206" stroke="#16a34a" stroke-width="1.8"/>
+  <line x1="252" y1="228" x2="294" y2="228" stroke="#16a34a" stroke-width="1.8"/>
+  <line x1="150" y1="250" x2="99" y2="282" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="172" y1="250" x2="215" y2="282" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="196" y1="250" x2="331" y2="282" stroke="#16a34a" stroke-width="1.2"/>
+  <line x1="220" y1="250" x2="447" y2="282" stroke="#16a34a" stroke-width="1.2"/>
+  <line x1="330" y1="250" x2="99" y2="282" stroke="#16a34a" stroke-width="1.2"/>
+  <line x1="354" y1="250" x2="215" y2="282" stroke="#16a34a" stroke-width="1.2"/>
+  <line x1="374" y1="250" x2="331" y2="282" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="398" y1="250" x2="447" y2="282" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="99" y1="322" x2="99" y2="352" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="215" y1="322" x2="215" y2="352" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="331" y1="322" x2="331" y2="352" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="447" y1="322" x2="447" y2="352" stroke="#16a34a" stroke-width="1.4"/>
+
+  <!-- WAN links between Site A and Site B -->
+  <line x1="518" y1="145" x2="602" y2="145" stroke="#0284c7" stroke-width="3"/>
+  <line x1="518" y1="163" x2="602" y2="163" stroke="#0284c7" stroke-width="3"/>
+  <rect x="524" y="114" width="72" height="24" rx="5" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.2"/>
+  <text x="560" y="130" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#0369a1">Dual WAN</text>
+  <text x="560" y="182" text-anchor="middle" font-size="9.5" fill="#0369a1">2 × 10G</text>
+
+  <!-- Site B box -->
+  <rect x="602" y="80" width="490" height="330" rx="10" fill="#ffffff" stroke="#7c3aed" stroke-width="2"/>
+  <rect x="602" y="80" width="490" height="34" rx="10" fill="#ede9fe"/>
+  <text x="847" y="102" text-anchor="middle" font-size="14" font-weight="bold" fill="#4c1d95">Site B — 12 Simulated Devices (172.30.200.24 – .35)</text>
+
+  <!-- Site B Core -->
+  <rect x="666" y="130" width="160" height="44" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1.8"/>
+  <text x="746" y="149" text-anchor="middle" font-size="12" font-weight="bold" fill="#14532d">site-b-core-01</text>
+  <text x="746" y="165" text-anchor="middle" font-size="10.5" fill="#166534">Core / Head-end (.24)</text>
+
+  <rect x="868" y="130" width="160" height="44" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1.8"/>
+  <text x="948" y="149" text-anchor="middle" font-size="12" font-weight="bold" fill="#14532d">site-b-core-02</text>
+  <text x="948" y="165" text-anchor="middle" font-size="10.5" fill="#166534">Core / Head-end (.25)</text>
+
+  <!-- Site B Dist -->
+  <rect x="666" y="206" width="160" height="44" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="746" y="225" text-anchor="middle" font-size="12" font-weight="bold" fill="#14532d">site-b-dist-01</text>
+  <text x="746" y="241" text-anchor="middle" font-size="10.5" fill="#166534">Distribution (.26)</text>
+
+  <rect x="868" y="206" width="160" height="44" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="948" y="225" text-anchor="middle" font-size="12" font-weight="bold" fill="#14532d">site-b-dist-02</text>
+  <text x="948" y="241" text-anchor="middle" font-size="10.5" fill="#166534">Distribution (.27)</text>
+
+  <!-- Site B Access -->
+  <rect x="620" y="282" width="106" height="40" rx="6" fill="#dcfce7" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="673" y="299" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#14532d">site-b-acc-01</text>
+  <text x="673" y="314" text-anchor="middle" font-size="9.5" fill="#166534">Access (.28)</text>
+
+  <rect x="736" y="282" width="106" height="40" rx="6" fill="#dcfce7" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="789" y="299" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#14532d">site-b-acc-02</text>
+  <text x="789" y="314" text-anchor="middle" font-size="9.5" fill="#166534">Access (.29)</text>
+
+  <rect x="852" y="282" width="106" height="40" rx="6" fill="#dcfce7" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="905" y="299" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#14532d">site-b-acc-03</text>
+  <text x="905" y="314" text-anchor="middle" font-size="9.5" fill="#166534">Access (.30)</text>
+
+  <rect x="968" y="282" width="106" height="40" rx="6" fill="#dcfce7" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="1021" y="299" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#14532d">site-b-acc-04</text>
+  <text x="1021" y="314" text-anchor="middle" font-size="9.5" fill="#166534">Access (.31)</text>
+
+  <!-- Site B APs -->
+  <rect x="620" y="352" width="454" height="40" rx="6" fill="#f0fdf4" stroke="#16a34a" stroke-dasharray="4 3" stroke-width="1.3"/>
+  <text x="847" y="369" text-anchor="middle" font-size="11.5" font-weight="bold" fill="#14532d">4 Access Points: site-b-ap-01 .. site-b-ap-04 (.32 – .35)</text>
+  <text x="847" y="384" text-anchor="middle" font-size="10" fill="#166534">Connected via eth0 to site-b-acc-01..04 (1 AP per access switch)</text>
+
+  <!-- Site B links -->
+  <line x1="826" y1="152" x2="868" y2="152" stroke="#16a34a" stroke-width="2"/>
+  <line x1="746" y1="174" x2="746" y2="206" stroke="#16a34a" stroke-width="1.8"/>
+  <line x1="770" y1="174" x2="924" y2="206" stroke="#16a34a" stroke-width="1.5"/>
+  <line x1="924" y1="174" x2="770" y2="206" stroke="#16a34a" stroke-width="1.5"/>
+  <line x1="948" y1="174" x2="948" y2="206" stroke="#16a34a" stroke-width="1.8"/>
+  <line x1="826" y1="228" x2="868" y2="228" stroke="#16a34a" stroke-width="1.8"/>
+  <line x1="724" y1="250" x2="673" y2="282" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="746" y1="250" x2="789" y2="282" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="770" y1="250" x2="905" y2="282" stroke="#16a34a" stroke-width="1.2"/>
+  <line x1="794" y1="250" x2="1021" y2="282" stroke="#16a34a" stroke-width="1.2"/>
+  <line x1="904" y1="250" x2="673" y2="282" stroke="#16a34a" stroke-width="1.2"/>
+  <line x1="928" y1="250" x2="789" y2="282" stroke="#16a34a" stroke-width="1.2"/>
+  <line x1="948" y1="250" x2="905" y2="282" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="972" y1="250" x2="1021" y2="282" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="673" y1="322" x2="673" y2="352" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="789" y1="322" x2="789" y2="352" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="905" y1="322" x2="905" y2="352" stroke="#16a34a" stroke-width="1.4"/>
+  <line x1="1021" y1="322" x2="1021" y2="352" stroke="#16a34a" stroke-width="1.4"/>
+
+  <!-- Bottom pipeline: Real Lab + Sim Net -> cdp-poller -> Grafana -->
+  <rect x="28" y="436" width="290" height="96" rx="9" fill="#ffffff" stroke="#64748b" stroke-width="1.8"/>
+  <text x="173" y="460" text-anchor="middle" font-size="13" font-weight="bold" fill="#0f172a">Your Real Lab (Unchanged)</text>
+  <text x="173" y="481" text-anchor="middle" font-size="11" fill="#334155">devices.yaml + .env untouched</text>
+  <text x="173" y="499" text-anchor="middle" font-size="11" fill="#334155">Polled via the default Docker bridge</text>
+  <text x="173" y="517" text-anchor="middle" font-size="10.5" fill="#64748b">Uses your SNMP_COMMUNITY</text>
+
+  <rect x="380" y="436" width="360" height="96" rx="9" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="560" y="460" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1e3a8a">cdp-poller (Port 8080)</text>
+  <text x="560" y="481" text-anchor="middle" font-size="11" fill="#1e40af">Merges devices.yaml + EXTRA_DEVICES_YAML</text>
+  <text x="560" y="499" text-anchor="middle" font-size="11" fill="#1e40af">Walks real SNMP v2c (CDP + LLDP + IF-MIB)</text>
+  <text x="560" y="517" text-anchor="middle" font-size="10.5" fill="#3b82f6">Serves /graph.json (25 sim + real lab devices)</text>
+
+  <rect x="802" y="436" width="290" height="96" rx="9" fill="#fff7ed" stroke="#ea580c" stroke-width="1.8"/>
+  <text x="947" y="460" text-anchor="middle" font-size="13" font-weight="bold" fill="#9a3412">Grafana Node Graph (Port 3000)</text>
+  <text x="947" y="481" text-anchor="middle" font-size="11" fill="#7c2d12">Green = Up  |  Yellow = Warning  |  Red = Down</text>
+  <text x="947" y="499" text-anchor="middle" font-size="11" fill="#7c2d12">./sim/simctl.sh down site-a-dist-01</text>
+  <text x="947" y="517" text-anchor="middle" font-size="11" fill="#7c2d12">./sim/simctl.sh down site-b</text>
+
+  <!-- Arrows -->
+  <line x1="318" y1="484" x2="376" y2="484" stroke="#475569" stroke-width="2.2"/>
+  <polygon points="380,484 370,478 370,490" fill="#475569"/>
+
+  <line x1="560" y1="410" x2="560" y2="432" stroke="#2563eb" stroke-width="2.2"/>
+  <polygon points="560,436 554,426 566,426" fill="#2563eb"/>
+
+  <line x1="740" y1="484" x2="798" y2="484" stroke="#ea580c" stroke-width="2.2"/>
+  <polygon points="802,484 792,478 792,490" fill="#ea580c"/>
+</svg>
