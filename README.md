@@ -254,9 +254,9 @@ Doing this before you start the kit saves time, because an empty map is almost a
 
     Open the menu, choose **Dashboards**, open the **CDP Topology** folder, and click **CDP / LLDP Topology**. You can also go straight to [http://localhost:3000/d/cdp-l2-topology](http://localhost:3000/d/cdp-l2-topology).
 
-    **You should see** the **Layer-2 topology (CDP / LLDP)** panel with your devices, a **Device status** table on the right and a **Links** table below. The dashboard refreshes every minute, and the poller re-polls every 120 seconds by default, so allow up to a few minutes after a change.
+    **You should see** the **Layer-2 topology (CDP / LLDP)** panel across the full width, drawn in Grafana's **Layered** layout (core toward the left, access and access points toward the right). **Device status** and **Links** sit side by side underneath, with Status cells colored green, yellow, or red. The dashboard refreshes every minute, and the poller re-polls every 120 seconds by default, so allow up to a few minutes after a change.
 
-    ![Illustration of the Grafana dashboard, labeled as an illustration and not a real screenshot: breadcrumb Dashboards / CDP Topology / CDP / LLDP Topology, an About panel, the Layer-2 topology Node Graph on the left, a Device status table on the right, and a Links table below.](docs/images/grafana-dashboard-illustration.svg)
+    ![Illustration of the Grafana dashboard, labeled as an illustration and not a real screenshot: breadcrumb Dashboards / CDP Topology / CDP / LLDP Topology, an About panel, the Layer-2 topology Node Graph, a Device status table, and a Links table.](docs/images/grafana-dashboard-illustration.svg)
 
 ### Read the map
 
@@ -265,12 +265,13 @@ Doing this before you start the kit saves time, because an empty map is almost a
     | Color | Node (device) | Line (link) |
     | --- | --- | --- |
     | Green | A device in `devices.yaml` that answered SNMP | The link is up |
+    | Yellow | A device in `devices.yaml` that answered SNMP, but has a port that is enabled and down, or a down link (Warning) | — |
     | Red | A device in `devices.yaml` that did not answer SNMP | A known port on the link is down |
     | Gray | A neighbor found through CDP/LLDP that is not in `devices.yaml` (not polled) | — |
 
-    Each line is labeled with the ports at both ends, for example `Gi1/0/1 ↔ Gi0/1`. Hover over a node or line to see details such as IP address, platform and protocol (CDP, LLDP or both).
+    Each node shows its name, IP address, status (`Up`, `Warning`, `Down`, or `Unmanaged`) and role (`Core`, `Dist`, `Access`, `AP`, and so on). Larger circles are closer to the core. Each line is labeled with the ports at both ends, for example `Gi1/0/1 ↔ Gi0/1`, and runs from the higher tier toward the lower tier. Hover over a node or line to see extra details such as platform, neighbor count, and protocol (CDP, LLDP or both). A yellow Warning node also shows why it is yellow, for example `1 interface down: Gi1/0/48`. Ports that are shut on purpose do not cause a warning.
 
-20. **Use the tables.** **Device status** lists every node with its status, and **Links** lists every connection with its ports and up/down state. The **Device** menu at the top is there for later Kentik filters.
+20. **Use the tables.** **Device status** lists every node with its address, role and color-coded status. **Links** lists every connection with its ports and up/down state. The **Device** menu at the top is there for later Kentik filters.
 
 ### Optional: Kentik traffic panels
 
@@ -320,6 +321,20 @@ Doing this before you start the kit saves time, because an empty map is almost a
    ```
 
 More options, including `--replace-managed` and a timer, are in [docs/REFERENCE.md](docs/REFERENCE.md#auto-tagging-kentik-devices-parenttier-labels).
+
+---
+
+## Optional: 25-device simulated network
+
+Want a larger demo map without adding more physical hardware? The kit includes an optional **25-device simulated network** (two sites, redundant core/distribution/access switches, access points, and dual WAN links) that answers real SNMP v2c with CDP, LLDP, and increasing interface counters. It is off by default and runs alongside your real `devices.yaml` without modifying your config.
+
+- Start with simulated devices: `./sim/simctl.sh start`
+- Fake a single-device or whole-site outage: `./sim/simctl.sh down site-a-dist-01` or `./sim/simctl.sh down site-b`
+- Put a device or site into Warning (yellow, still reachable): `./sim/simctl.sh warn site-a-acc-02`
+- Bring it back: `./sim/simctl.sh up site-a-dist-01` or `./sim/simctl.sh up site-b`
+- Stop simulated devices (real lab only): `./sim/simctl.sh stop`
+
+Full step-by-step guide and topology diagram: [docs/SIMULATED_NETWORK.md](docs/SIMULATED_NETWORK.md).
 
 ---
 
@@ -420,7 +435,7 @@ Run these from the kit folder.
 ## What has been tested
 
 - The kit has run on an Ubuntu VM with Docker Compose, polling lab devices and showing the map in Grafana.
-- The unit tests (`python3 -m unittest discover -s tests`) cover SNMP output parsing, link de-duplication, CDP/LLDP merging and label sync.
+- The unit tests (`python3 -m unittest discover -s tests`) cover SNMP output parsing, link de-duplication, CDP/LLDP merging, layered layout, Warning colors, the 25-device simulator, and label sync.
 - The Docker setup in this guide was **not** started while writing it, and the Ubuntu package names in steps 4 and 6 were not checked against a live Ubuntu VM. The screens in this guide are illustrations or example output, not screenshots.
 
 ---
@@ -449,4 +464,5 @@ Run these from the kit folder.
 ## More detail
 
 - [docs/REFERENCE.md](docs/REFERENCE.md): how the poller works, the optional Kentik data source for the poller, Node Graph JSON, the Grafana Kentik plugin, limits, security notes, label sync details, tests and sources.
+- [docs/SIMULATED_NETWORK.md](docs/SIMULATED_NETWORK.md): optional 25-device simulated SNMP network, outage and Warning demos, and how the layered map is laid out.
 - [kentik-queries/README.md](kentik-queries/README.md): exporting Kentik query bodies for the optional Kentik poller source.

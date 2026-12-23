@@ -23,12 +23,19 @@ Kentik’s native maps don’t yet plot CDP-discovered links, so this Grafana vi
 | Companion repo `kentik-servicenow-alert-correlation` (separate, not included here) | Uses the `headend:` / `tier:` / `parent:` / `site:` labels this kit writes to group a ServiceNow Event Management alert storm into one parent alert with child alerts |
 | `tests/test_cdp_lldp_merge.py` | Unit tests for merging one device seen over both CDP (MAC ID) and LLDP (friendly name) |
 | `tests/test_label_sync.py` | Unit tests for hierarchy, device matching, merge-safe labels, and dry-run vs apply against a fake Kentik API |
+| `docker-compose.sim.yml` + `sim/` | Optional 25-device SNMP v2c simulator (off by default). Start with `./sim/simctl.sh start` |
+| `tests/test_layout.py` | Layered layout: tier order, node labels, radius, and dashboard JSON |
+| `tests/test_warning.py` | Yellow Warning state, admin-down ports, and simulator `/warn` |
+| `tests/test_sim_network.py` | Simulator inventory, extra devices YAML merge, and live 25-node SNMP poll |
 
 Node colors:
 
-- **Green** — seed device is reachable by SNMP, or a link is operationally up
+- **Green** — seed device is reachable by SNMP and its enabled ports and links are up, or a link is operationally up
+- **Yellow** — seed device is reachable, but at least one admin-enabled port is down, or one of its links is down (Warning). Neighbors of a down device turn yellow on the next poll
 - **Red** — seed device is unreachable, or a known interface is down
 - **Gray** — neighbor learned from CDP or LLDP but not in the seed inventory (unmanaged)
+
+The dashboard uses Grafana's **Layered** Node Graph layout. Links are oriented from core toward access so the tiers read left to right. See [SIMULATED_NETWORK.md](SIMULATED_NETWORK.md) for the optional simulator.
 
 ---
 
@@ -37,7 +44,7 @@ Node colors:
 On each cycle, for every seed device, the poller:
 
 1. SNMP GET `sysName` (`10.20.0.3.10.0.1.5.0`), `sysDescr`, and `cdpGlobalDeviceId` when present.
-2. Walks `ifName` (`10.20.0.3.10.20.0.1.1.1.1`, ifXTable), falls back to `ifDescr`, and walks `ifOperStatus` (`10.20.0.3.10.20.0.1.1.8`: 1=up, 2=down, 3=testing, 4=unknown, 5=dormant, 6=notPresent, 7=lowerLayerDown).
+2. Walks `ifName` (`10.20.0.3.10.20.0.1.1.1.1`, ifXTable), falls back to `ifDescr`, walks `ifOperStatus` (`10.20.0.3.10.20.0.1.1.8`: 1=up, 2=down, 3=testing, 4=unknown, 5=dormant, 6=notPresent, 7=lowerLayerDown), and walks `ifAdminStatus` (`10.20.0.3.10.20.0.1.1.7`) so ports that are shut on purpose do not put a reachable device into Warning.
 3. Walks CDP cache columns: `cdpCacheAddress` / `AddressType`, `cdpCacheDeviceId`, `cdpCacheDevicePort`, `cdpCachePlatform`. The table is indexed by `cdpCacheIfIndex`, `cdpCacheDeviceIndex`. Address type `ip(1)` is a 4-byte IPv4 OCTET STRING.
 4. Optionally walks LLDP `lldpRemTable` (`lldpRemSysName`, `lldpRemPortId`, `lldpRemPortDesc`, `lldpRemChassisId`, `lldpRemSysDesc`) and maps the local port through `lldpLocPortTable`. Useful for non-Cisco neighbors.
 5. Dedupes A→B and B→A, and CDP+LLDP sightings of the same ports (Cisco long and short names such as `GigabitEthernet1/0/1` and `Gi1/0/1` are treated as the same).

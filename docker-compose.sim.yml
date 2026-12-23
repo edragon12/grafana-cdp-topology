@@ -1,0 +1,52 @@
+# Optional simulated-network overlay (off by default).
+# Adds 25 simulated SNMP v2c CDP/LLDP devices across two sites alongside your
+# real devices.yaml without modifying devices.yaml or .env.
+#
+# Start with:   ./sim/simctl.sh start
+#   (or:        docker compose -f docker-compose.yml -f docker-compose.sim.yml up -d --build)
+# Stop sim:     ./sim/simctl.sh stop
+
+services:
+  sim-net:
+    build: ./sim
+    container_name: cdp-sim-net
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    mem_limit: 128m
+    environment:
+      SIM_SUBNET_PREFIX: ${SIM_SUBNET_PREFIX:-172.30.200}
+      SIM_SNMP_COMMUNITY: ${SIM_SNMP_COMMUNITY:-public}
+      SIM_SNMP_PORT: "161"
+      SIM_BIND_IFACE: eth0
+      SIM_WRITE_DEVICES_YAML: /sim-config/devices.sim.yaml
+    volumes:
+      - sim-config:/sim-config
+    networks:
+      sim-net:
+        ipv4_address: ${SIM_SUBNET_PREFIX:-172.30.200}.10
+
+  poller:
+    depends_on:
+      - sim-net
+    environment:
+      EXTRA_DEVICES_YAML: /sim-config/devices.sim.yaml
+      SIM_SNMP_COMMUNITY: ${SIM_SNMP_COMMUNITY:-public}
+    volumes:
+      - sim-config:/sim-config:ro
+    networks:
+      default: {}
+      sim-net:
+        ipv4_address: ${SIM_SUBNET_PREFIX:-172.30.200}.2
+
+networks:
+  sim-net:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SIM_SUBNET_PREFIX:-172.30.200}.0/24
+          ip_range: ${SIM_SUBNET_PREFIX:-172.30.200}.192/26
+
+volumes:
+  sim-config:
