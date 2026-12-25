@@ -264,8 +264,8 @@ Doing this before you start the kit saves time, because an empty map is almost a
 
     | Color | Node (device) | Line (link) |
     | --- | --- | --- |
-    | Green | A device in `devices.yaml` that answered SNMP | The link is up |
-    | Yellow | A device in `devices.yaml` that answered SNMP, but has a port that is enabled and down, or a down link (Warning) | — |
+    | Green | A device in `devices.yaml` that answered SNMP (dark center, green ring) | The link is up |
+    | Yellow | A device in `devices.yaml` that answered SNMP, but has a port that is enabled and down, or a down link (Warning; dark center, yellow ring) | — |
     | Red | A device in `devices.yaml` that did not answer SNMP | A known port on the link is down, or either end of the link is unreachable |
     | Gray | A neighbor found through CDP/LLDP that is not in `devices.yaml` (not polled) | — |
 

@@ -91,7 +91,11 @@ IF_OPER = {
 COLOR_UP = "#73BF69"
 COLOR_DOWN = "#F2495C"
 COLOR_UNMANAGED = "#8E8E8E"
-COLOR_WARN = "#FADE2A"  # Grafana yellow: reachable device with a down/degraded port or link
+COLOR_WARN = "#FADE2A"  # Grafana yellow ring: reachable device with a down/degraded port or link.
+# Grafana 12.4 Node Graph paints `color` as the outer ring only. Node fill comes
+# from `highlighted`: false keeps the dark panel background (readable text);
+# true fills the circle with hardcoded #a00 red. Warning nodes must stay
+# unhighlighted so they read as yellow/amber, not red-centered like Down.
 
 # Cisco short <-> long interface prefixes used when deduping links
 _PORT_ABBREV = [
@@ -1587,7 +1591,10 @@ def build_topology(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Turn device snapshots into Node Graph nodes and edges.
 
-    Node color: green = seed up, red = seed down, gray = unmanaged neighbor.
+    Node color: green = seed up, yellow = seed Warning, red = seed down,
+    gray = unmanaged neighbor. Grafana 12.4 draws `color` as the node ring.
+    Down nodes are `highlighted` (Grafana fills those circles #a00 red).
+    Warning nodes stay unhighlighted so the fill stays dark and the ring is yellow.
     Edges are deduped bidirectionally. mainstat is local/remote ports;
     color follows operational status of the known side(s).
     """
@@ -1835,7 +1842,12 @@ def apply_warning_state(
     snap_by_node: dict[str, DeviceSnapshot],
 ) -> None:
     """Mark reachable seed devices Yellow (Warning) when they have a port that
-    is enabled but down, or a Down link. Unreachable devices stay Red (Down)."""
+    is enabled but down, or a Down link. Unreachable devices stay Red (Down).
+
+    Grafana 12.4 Node Graph uses `color` for the outer ring and fills
+    `highlighted` nodes with #a00. Warning nodes keep highlighted=false so
+    they show a yellow ring on the dark panel fill instead of a red center.
+    """
     down_links: dict[str, int] = {}
     for e in edges:
         if e.get("secondarystat") == "Down":
@@ -1857,7 +1869,8 @@ def apply_warning_state(
             reasons.append(f"{links} link{'s' if links != 1 else ''} down")
         node["mainstat"] = node["mainStat"] = "Warning"
         node["color"] = COLOR_WARN
-        node["highlighted"] = True
+        # Do not highlight: Grafana 12.4 fills highlighted nodes with #a00 red.
+        node["highlighted"] = False
         node["detail__warning"] = "; ".join(reasons)
 
 

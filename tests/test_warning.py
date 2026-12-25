@@ -58,7 +58,9 @@ class WarningStateTests(unittest.TestCase):
         self.assertEqual(n["mainstat"], "Warning")
         self.assertEqual(n["mainStat"], "Warning")
         self.assertEqual(n["color"], poller.COLOR_WARN)
-        self.assertTrue(n["highlighted"])
+        # Grafana 12.4 fills highlighted nodes with #a00; Warning must stay unhighlighted
+        # so the yellow color is the ring on a dark fill, not a red center.
+        self.assertFalse(n["highlighted"])
         self.assertEqual(n["detail__warning"], "1 interface down: Gi1/0/48")
 
     def test_admin_down_unused_port_is_not_warning(self) -> None:
@@ -74,9 +76,11 @@ class WarningStateTests(unittest.TestCase):
         self.assertEqual(edges[0]["secondarystat"], "Down")
         self.assertEqual(by["site-a-core-01"]["mainstat"], "Warning")
         self.assertEqual(by["site-a-core-01"]["color"], poller.COLOR_WARN)
+        self.assertFalse(by["site-a-core-01"]["highlighted"])
         self.assertEqual(by["site-a-core-01"]["detail__warning"], "1 interface down: Te1/0/3; 1 link down")
         self.assertEqual(by["site-a-dist-01"]["mainstat"], "Down")
         self.assertEqual(by["site-a-dist-01"]["color"], poller.COLOR_DOWN)
+        self.assertTrue(by["site-a-dist-01"]["highlighted"])
 
     def test_unreachable_device_stays_red(self) -> None:
         d = device("site-a-dist-01", "192.0.2.13", {1: ("Gi1/0/1", 2, 1)}, reachable=False)
@@ -135,7 +139,7 @@ class SimWarnControlTests(unittest.TestCase):
         n = nodes["site-a-acc-02"]
         self.assertEqual(n["mainstat"], "Warning")
         self.assertEqual(n["color"], poller.COLOR_WARN)
-        self.assertTrue(n["highlighted"])
+        self.assertFalse(n["highlighted"])
         self.assertEqual(n["detail__warning"], "1 interface down: Gi1/0/48")
         self.assertEqual(len(self.edges), 39)
         self.assertTrue(all(e["secondarystat"] == "Up" for e in self.edges))
