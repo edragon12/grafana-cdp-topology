@@ -83,7 +83,7 @@ def main() -> None:
     ax.text(
         0.0,
         2.35,
-        "Green = seed up   Red = seed or link down   Gray = unmanaged CDP/LLDP neighbor",
+        "Green = seed up   Yellow = Warning   Red = seed or link down   Gray = unmanaged CDP/LLDP neighbor",
         fontsize=9,
         color="#444",
     )

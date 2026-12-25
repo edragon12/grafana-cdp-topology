@@ -32,7 +32,7 @@ Kentik’s native maps don’t yet plot CDP-discovered links, so this Grafana vi
 Node colors:
 
 - **Green** — seed device is reachable by SNMP and its enabled ports and links are up, or a link is operationally up
-- **Yellow** — seed device is reachable, but at least one admin-enabled port is down, or one of its links is down (Warning). Neighbors of a down device turn yellow on the next poll
+- **Yellow** — seed device is reachable, but at least one admin-enabled port is down, or one of its links is down (Warning). Neighbors of a down device turn yellow on the next poll. Grafana draws this as a yellow ring on a dark fill.
 - **Red** — seed device is unreachable, or a known interface is down
 - **Gray** — neighbor learned from CDP or LLDP but not in the seed inventory (unmanaged)
 
@@ -130,7 +130,9 @@ The Device/Interface inventory APIs and the Grafana Kentik plugin v3 NMS measure
 
 The poller emits the field names documented by Grafana’s Node Graph panel, and also the camelCase names used in Infinity’s Node Graph docs.
 
-**Nodes:** `id` (required), `title`, `subtitle` / `subTitle`, `mainstat` / `mainStat`, `secondarystat` / `secondaryStat`, `color`, plus `detail__*` tooltips.
+**Nodes:** `id` (required), `title`, `subtitle` / `subTitle`, `mainstat` / `mainStat`, `secondarystat` / `secondaryStat`, `color`, `highlighted`, plus `detail__*` tooltips.
+
+Grafana 12.4 Node Graph draws `color` as the outer ring. Unhighlighted nodes keep a dark fill (readable text in dark mode). `highlighted: true` fills the circle with hardcoded red (`#a00`). Down nodes are highlighted. Warning nodes use yellow `color` (`#FADE2A`) and `highlighted: false` so they read as yellow/amber, not red-centered.
 
 **Edges:** `id`, `source`, `target` (required), `mainstat` / `mainStat` (local ↔ remote ports), `secondarystat` / `secondaryStat` (`Up` / `Down`), `color`, `thickness`, plus `detail__*`.
 

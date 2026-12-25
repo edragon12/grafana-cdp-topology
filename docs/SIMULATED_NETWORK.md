@@ -34,7 +34,7 @@ This add-on is **off by default**. Your normal `docker compose up -d`, `devices.
 - **Tier is read from the device name.** `core`, `headend` and `spine` count as Core. `dist`, `agg`, `router`, `edgerouter` and `rtr` count as Dist. `acc`, `access`, `switch` and `sw` count as Access. `ap`, `mr`, `wifi` and `wireless` count as AP. A name with none of these words is treated as Access.
 - **Node labels.** Each node shows its name (`title`), its IP address once (`subtitle`, below the node), its status `Up` / `Down` / `Unmanaged` (`mainstat`, inside the circle), and its role inside the circle (`secondarystat`): `Core`, `Dist`, `Access`, `AP`, `Router`, `Switch`, or `Neighbor` for an unmanaged neighbor. The hover card keeps only extra details such as platform, neighbor count, and the error when a device is down.
 - **Node size shows the tier.** Core nodes are largest (radius 42), then Dist (36), Access/Switch (32), and AP or unmanaged neighbors (28).
-- **Outages are highlighted.** Down devices and Down links are marked `highlighted`, which Grafana draws with a highlight ring.
+- **Outages are highlighted.** Down devices and Down links are marked `highlighted`. Grafana 12.4 fills highlighted nodes with red (`#a00`) and uses `color` for the outer ring. Warning nodes stay unhighlighted so they keep a dark center and a yellow ring.
 
 If the panel still shows the old **Force** layout, open the panel menu, choose **Edit**, and set **Graph layout** to **Layered** in the panel options. Grafana keeps a dashboard that was saved from its UI instead of the provisioned file.
 

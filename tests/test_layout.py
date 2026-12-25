@@ -105,7 +105,9 @@ class LayoutFieldsTests(unittest.TestCase):
 
     def test_down_node_and_edge_highlighted(self) -> None:
         self.assertTrue(self.by_id["access-sw-02"]["highlighted"])
-        self.assertTrue(self.by_id["core-sw-01"]["highlighted"])  # Warning is highlighted
+        # Warning stays unhighlighted: Grafana 12.4 fills highlighted nodes #a00 red.
+        self.assertFalse(self.by_id["core-sw-01"]["highlighted"])
+        self.assertEqual(self.by_id["core-sw-01"]["color"], poller.COLOR_WARN)
         self.assertFalse(self.by_id["access-sw-01"]["highlighted"])
         self.assertEqual(self.by_id["access-sw-02"]["detail__error"], "SNMP timeout")
         down = [e for e in self.edges if e["secondarystat"] == "Down"]

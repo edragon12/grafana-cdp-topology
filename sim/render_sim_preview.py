@@ -99,7 +99,7 @@ def main() -> None:
     draw.text((28, 18), "Discovered Simulated Network — Live SNMP v2c Poll Preview", fill="#0f172a", font=f_title)
     draw.text(
         (28, 48),
-        f"Discovered {len(nodes)} nodes, {len(edges)} CDP+LLDP links in {payload['meta']['poll_seconds']}s  |  Green = Up   Red = Down",
+        f"Discovered {len(nodes)} nodes, {len(edges)} CDP+LLDP links in {payload['meta']['poll_seconds']}s  |  Green = Up   Yellow = Warning   Red = Down",
         fill="#475569",
         font=f_sub,
     )
@@ -138,16 +138,20 @@ def main() -> None:
             continue
         x, y = POS[nid]
         rw, rh = 49, 22
-        fill = "#dcfce7" if node["mainstat"] == "Up" else "#fee2e2"
-        outline = "#16a34a" if node["mainstat"] == "Up" else "#dc2626"
+        status = node["mainstat"]
+        if status == "Up":
+            fill, outline, status_fill = "#dcfce7", "#16a34a", "#166534"
+        elif status == "Warning":
+            fill, outline, status_fill = "#fef9c3", "#ca8a04", "#854d0e"
+        else:
+            fill, outline, status_fill = "#fee2e2", "#dc2626", "#991b1b"
         draw.rounded_rectangle([x - rw, y - rh, x + rw, y + rh], radius=8, fill=fill, outline=outline, width=2)
         tb = draw.textbbox((0, 0), nid, font=f_node)
         tw = tb[2] - tb[0]
         draw.text((x - tw / 2, y - 14), nid, fill="#0f172a", font=f_node)
-        st = node["mainstat"]
-        sb = draw.textbbox((0, 0), st, font=f_stat)
+        sb = draw.textbbox((0, 0), status, font=f_stat)
         sw = sb[2] - sb[0]
-        draw.text((x - sw / 2, y + 3), st, fill="#166534" if st == "Up" else "#991b1b", font=f_stat)
+        draw.text((x - sw / 2, y + 3), status, fill=status_fill, font=f_stat)
 
     out_png = ROOT / "docs" / "images" / "simulated-topology-preview.png"
     img.save(out_png)

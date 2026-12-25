@@ -189,7 +189,7 @@ class LiveSimEndToEndTests(unittest.TestCase):
             warn,
             ["site-a-acc-01", "site-a-acc-02", "site-a-acc-03", "site-a-acc-04", "site-a-core-01", "site-a-core-02", "site-a-dist-02"],
         )
-        self.assertTrue(all(n["color"] == poller.COLOR_WARN and n["highlighted"] for n in payload["nodes"] if n["mainstat"] == "Warning"))
+        self.assertTrue(all(n["color"] == poller.COLOR_WARN and not n["highlighted"] for n in payload["nodes"] if n["mainstat"] == "Warning"))
         self.assertEqual(up_count, 17)
 
         # All 7 links attached to site-a-dist-01 (2 core + 1 dist + 4 access) should be Down/red
